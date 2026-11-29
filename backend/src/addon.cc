@@ -366,6 +366,33 @@ Napi::Value bind_zip(const Napi::CallbackInfo& info, ZipFn fn) {
     return env.Undefined();
 }
 
+Napi::Value bind_matmul(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 9 && info.Length() != 10) {
+        throw Napi::TypeError::New(env, "matmul expects (out, outShape, outStride, a, aShape, aStride, b, bShape, bStride, alpha?)");
+    }
+    std::vector<int32_t> out_shape = read_i32_array(env, info[1], "outShape");
+    std::vector<int32_t> out_stride = read_i32_array(env, info[2], "outStride");
+    std::vector<int32_t> a_shape = read_i32_array(env, info[4], "aShape");
+    std::vector<int32_t> a_stride = read_i32_array(env, info[5], "aStride");
+    std::vector<int32_t> b_shape = read_i32_array(env, info[7], "bShape");
+    std::vector<int32_t> b_stride = read_i32_array(env, info[8], "bStride");
+    check_rank(env, out_shape, out_stride, "out");
+    check_rank(env, a_shape, a_stride, "a");
+    check_rank(env, b_shape, b_stride, "b");
+    float alpha = 1.0f;
+    if (info.Length() == 10) {
+        if (!info[9].IsNumber()) throw Napi::TypeError::New(env, "matmul alpha must be a number");
+        alpha = info[9].As<Napi::Number>().FloatValue();
+    }
+
+    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tsgrad::View a = make_view(env, info[3], a_shape, a_stride, "a");
+    tsgrad::View b = make_view(env, info[6], b_shape, b_stride, "b");
+    call_native(env, [&](){ tsgrad::matmul(out, a, b, alpha); });
+    return env.Undefined();
+}
+
 Napi::Value bind_reduce(const Napi::CallbackInfo& info, ReduceFn fn) {
     Napi::Env env = info.Env();
     if (info.Length() != 7) {
@@ -941,6 +968,30 @@ Napi::Value bind_cross_entropy_backward(const Napi::CallbackInfo& info) {
     return env.Undefined();
 }
 
+Napi::Value bind_cross_entropy_fused(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 10) {
+        throw Napi::TypeError::New(env,
+            "crossEntropyFused expects (out, outShape, outStride, logits, logitsShape, logitsStride, targets, targetsShape, targetsStride, writeGrad)");
+    }
+    std::vector<int32_t> out_shape = read_i32_array(env, info[1], "outShape");
+    std::vector<int32_t> out_stride = read_i32_array(env, info[2], "outStride");
+    std::vector<int32_t> logits_shape = read_i32_array(env, info[4], "logitsShape");
+    std::vector<int32_t> logits_stride = read_i32_array(env, info[5], "logitsStride");
+    std::vector<int32_t> targets_shape = read_i32_array(env, info[7], "targetsShape");
+    std::vector<int32_t> targets_stride = read_i32_array(env, info[8], "targetsStride");
+    check_rank(env, out_shape, out_stride, "out");
+    check_rank(env, logits_shape, logits_stride, "logits");
+    check_rank(env, targets_shape, targets_stride, "targets");
+    if (!info[9].IsBoolean()) throw Napi::TypeError::New(env, "writeGrad must be a boolean");
+    const bool write_grad = info[9].As<Napi::Boolean>().Value();
+    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tsgrad::View logits = make_view(env, info[3], logits_shape, logits_stride, "logits");
+    tsgrad::View targets = make_view(env, info[6], targets_shape, targets_stride, "targets");
+    call_native(env, [&](){ tsgrad::cross_entropy_fused(out, logits, targets, write_grad); });
+    return env.Undefined();
+}
+
 void export_conv(Napi::Env env, Napi::Object& exports, const char* name, ConvFn fn) {
     exports.Set(name, Napi::Function::New(env, [fn](const Napi::CallbackInfo& info) {
         return bind_conv(info, fn);
@@ -982,7 +1033,7 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
     exports.Set("attention", Napi::Function::New(env, bind_attention));
     exports.Set("attentionBackward", Napi::Function::New(env, bind_attention_backward));
 
-    export_zip(env, exports, "matmul", tsgrad::matmul);
+    exports.Set("matmul", Napi::Function::New(env, bind_matmul));
     export_conv(env, exports, "conv1d", tsgrad::conv1d);
     export_conv(env, exports, "conv2d", tsgrad::conv2d);
     exports.Set("gather", Napi::Function::New(env, bind_gather));
@@ -993,6 +1044,7 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
     exports.Set("layernormBackward", Napi::Function::New(env, bind_layernorm_backward));
     exports.Set("crossEntropy", Napi::Function::New(env, bind_cross_entropy));
     exports.Set("crossEntropyBackward", Napi::Function::New(env, bind_cross_entropy_backward));
+    exports.Set("crossEntropyFused", Napi::Function::New(env, bind_cross_entropy_fused));
     exports.Set("sgd", Napi::Function::New(env, bind_sgd));
     exports.Set("sgdMomentum", Napi::Function::New(env, bind_sgd_momentum));
     exports.Set("adamw", Napi::Function::New(env, bind_adamw));

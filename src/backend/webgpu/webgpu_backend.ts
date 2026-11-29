@@ -322,7 +322,7 @@ export class WebGpuBackend implements DeviceBackend {
 
     matmul(outStorage: BackendStorage, _outShape: Shape, outStride: Stride,
         aStorage: BackendStorage, aShape: Shape, aStride: Stride,
-        bStorage: BackendStorage, bShape: Shape, bStride: Stride): void {
+        bStorage: BackendStorage, bShape: Shape, bStride: Stride, alpha = 1): void {
         if (aShape.length !== bShape.length || aShape.length < 2)
             throw new Error('WebGPU matmul requires matching ranks of at least 2');
         const rank = aShape.length;
@@ -352,7 +352,7 @@ export class WebGpuBackend implements DeviceBackend {
                 outStride[rank - 2]!, outStride[rank - 1]!,
                 aStride[rank - 2]!, aStride[rank - 1]!,
                 bStride[rank - 2]!, bStride[rank - 1]!,
-                aBase, bBase, outBase,
+                aBase, bBase, outBase, floatBits(alpha),
             ]);
             this.submit('matmul:tiled16', MATMUL_SHADER, [
                 { binding: 0, resource: { buffer: a.buffer } }, { binding: 1, resource: { buffer: b.buffer } },

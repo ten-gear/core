@@ -194,7 +194,7 @@ export class CpuBackend implements DeviceBackend {
 
     matmul(out: BackendStorage, outShape: Shape, outStride: Stride,
         a: BackendStorage, aShape: Shape, aStride: Stride,
-        b: BackendStorage, bShape: Shape, bStride: Stride): void {
+        b: BackendStorage, bShape: Shape, bStride: Stride, alpha = 1): void {
         if (aShape.length !== bShape.length || aShape.length < 2)
             throw new Error('CPU matmul requires matching ranks of at least 2');
         const rank = aShape.length;
@@ -233,7 +233,7 @@ export class CpuBackend implements DeviceBackend {
                 aPos += aStride[rank - 1]!;
                 bPos += bStride[rank - 2]!;
             }
-            output[outBase + row * outStride[rank - 2]! + col * outStride[rank - 1]!] = total;
+            output[outBase + row * outStride[rank - 2]! + col * outStride[rank - 1]!] = total * alpha;
         }
     }
 

@@ -3,7 +3,7 @@ import { readStorage, readStorageAsync, TensorData, UserShape, Shape } from "./t
 import { getBackend } from "./backend/index.js";
 import { tensorMap, tensorZip } from "./native_ops.js";
 import * as operators from "./operators.js";
-import { Add, TensorFunction, Neg, Mul, Inv, LT, EQ, IsClose, Sigmoid, ReLU, GELU, SiLU, Log, Exp, Sqrt, Sum, Permute, ToContiguous, View, MatMul, Conv1d, Conv2d, Max, Sub, Div, Gather, Embedding, LayerNorm } from "./tensor_functions.js";
+import { Add, TensorFunction, Neg, Mul, Inv, LT, EQ, IsClose, Sigmoid, ReLU, GELU, SiLU, Log, Exp, Sqrt, Sum, Permute, ToContiguous, View, MatMul, Conv1d, Conv2d, Max, Sub, Div, Gather, Embedding, LayerNorm, realizeGradScale } from "./tensor_functions.js";
 
 export class History{
     lastFn : typeof TensorFunction | undefined;
@@ -164,7 +164,9 @@ export class Tensor implements Variable{
         if (this.requiresGrad()) throw "add_ on a tensor that requires grad";
         const other = this._ensureTensor(b);
         if (!this._sameShape(other)) throw "add_ requires the same shape";
-        tensorZip(operators.add)(this.data._storage, this.data._shape, this.data._stride, this.data._storage, this.data._shape, this.data._stride, other.data._storage, other.data._shape, other.data._stride);
+        const values = realizeGradScale(other.data);
+        tensorZip(operators.add)(this.data._storage, this.data._shape, this.data._stride, this.data._storage, this.data._shape, this.data._stride, values._storage, values._shape, values._stride);
+        if (values !== other.data) values.release();
         return this;
     }
 

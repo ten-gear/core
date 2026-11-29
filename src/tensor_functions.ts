@@ -1,11 +1,12 @@
 import { Tensor } from "./tensor.js";
 import { Shape, shapeBroadcast, TensorData, writeStorage } from "./tensor_data.js";
 import { Context } from "./autodiff.js";
+import { getBackend } from "./backend/index.js";
 import * as operators from "./operators.js";
 // swap out if wanted, tensor_ops has non-multithreaded, the fastTensor stuff is multithreaded
 //import { tensorMap, tensorZip, tensorReduce } from "./tensor_ops.js";
 //import {/*fastTensorMap as tensorMap, fastTensorZip as tensorZip, fastTensorReduce as tensorReduce, fastMatMul as matMul,*/ fastConv1d as tensorConv1d, fastConv2d as tensorConv2d} from "./fast_ops.js";
-import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorCrossEntropy, tensorCrossEntropyBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward } from "./native_ops.js"
+import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorCrossEntropy, tensorCrossEntropyBackward, tensorCrossEntropyFused, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward } from "./native_ops.js"
 import { randomFloat } from "./helperfunctions.js";
 
 export function neg(a: TensorData): TensorData{
@@ -65,6 +66,15 @@ export function sqrt(a: TensorData): TensorData{
 export function id(a: TensorData): TensorData{
     const out = TensorData.empty(a.shape);
     tensorMap(operators.id)(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride);
+    out.gradScale = a.gradScale;
+    return out;
+}
+
+export function realizeGradScale(a: TensorData): TensorData {
+    if (a.gradScale === 1) return a;
+    const scale = new TensorData(new Float32Array([a.gradScale]), [1]);
+    const out = mul(a, scale);
+    scale.release();
     return out;
 }
 
@@ -77,9 +87,13 @@ export function max(input: TensorData, dim: number): TensorData{
 }
 
 export function add(a: TensorData, b: TensorData): TensorData{
-    const outShape = shapeBroadcast(a._shape, b._shape);
+    const left = realizeGradScale(a);
+    const right = realizeGradScale(b);
+    const outShape = shapeBroadcast(left._shape, right._shape);
     const out = TensorData.empty(outShape);
-    tensorZip(operators.add)(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride, b._storage, b._shape, b._stride);
+    tensorZip(operators.add)(out._storage, out._shape, out._stride, left._storage, left._shape, left._stride, right._storage, right._shape, right._stride);
+    if (left !== a) left.release();
+    if (right !== b) right.release();
     return out;
 }
 
@@ -164,7 +178,7 @@ export function matmul(a: TensorData, b: TensorData): TensorData{
     const outShape = [...a._shape];
     outShape[outShape.length - 1] = b._shape[b._shape.length - 1]!;
     let out = TensorData.empty(outShape);
-    matMul(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride, b._storage, b._shape, b._stride);
+    matMul(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride, b._storage, b._shape, b._stride, a.gradScale * b.gradScale);
     return out;
 }
 
@@ -214,6 +228,7 @@ export function sum(a: TensorData, dim: number): TensorData{
 
     const out = TensorData.empty(outShape);
     tensorReduce(operators.add, 0)(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride, dim);
+    out.gradScale = a.gradScale;
     return out;
 }
 
@@ -235,7 +250,9 @@ export function view(a: TensorData, shape: Shape): TensorData{
     if (operators.prod(shape) !== operators.prod(a._shape))
         throw "view received different sizes, received: " + a + " and shape: " + shape;
 
-    return TensorData.share(a._storage, shape);
+    const out = TensorData.share(a._storage, shape);
+    out.gradScale = a.gradScale;
+    return out;
 }
 
 export function tocontiguous(a: TensorData): TensorData{
@@ -396,6 +413,27 @@ export function crossEntropyData(logits: TensorData, targets: TensorData): Cross
         sumExp._storage, sumExp._shape, sumExp._stride,
     );
     return { loss, max, sumExp };
+}
+
+// CUDA forward. writeGrad overwrites logits with unscaled (softmax - one_hot).
+function crossEntropyFusedData(logits: TensorData, targets: TensorData, writeGrad: boolean): TensorData {
+    if (logits.dims < 1) throw new Error('crossEntropy expects logits with rank at least 1');
+    const vocab = logits._shape[logits.dims - 1]!;
+    if (vocab <= 0) throw new Error('crossEntropy requires a non-empty class dimension');
+    const leading = logits._shape.slice(0, -1);
+    if (targets.dims !== leading.length || leading.some((size, axis) => size !== targets._shape[axis]))
+        throw new Error('crossEntropy targets must match the logits shape except the last dimension');
+    const rows = logits.size / vocab;
+    if (rows <= 0) throw new Error('crossEntropy requires at least one row');
+
+    const loss = TensorData.empty([1]);
+    tensorCrossEntropyFused(
+        loss._storage, loss._shape, loss._stride,
+        logits._storage, logits._shape, logits._stride,
+        targets._storage, targets._shape, targets._stride,
+        writeGrad,
+    );
+    return loss;
 }
 
 export function crossEntropyBackward(
@@ -928,6 +966,11 @@ export function Softmax(dim: number): typeof TensorFunction {
 
 export class CrossEntropy extends TensorFunction {
     static forward(ctx: Context, logits: Tensor, targets: Tensor): Tensor {
+        if (getBackend().kind === 'cuda') {
+            const loss = crossEntropyFusedData(logits.data, targets.data, !ctx.noGrad);
+            if (!ctx.noGrad) ctx.saveForBackward(logits, targets, true);
+            return new Tensor(loss);
+        }
         const result = crossEntropyData(logits.data, targets.data);
         if (ctx.noGrad) {
             result.max.release();
@@ -939,6 +982,16 @@ export class CrossEntropy extends TensorFunction {
     }
 
     static backward(ctx: Context, gradOutput: Tensor): Tensor[] {
+        if (ctx.savedValues.length === 3) {
+            const [logits, targets] = ctx.savedValues as [Tensor, Tensor, boolean];
+            const vocab = logits.shape()[logits.dims() - 1]!;
+            const rows = logits.size() / vocab;
+            const grad = new Tensor(TensorData.share(
+                logits.data._storage, [...logits.shape()], [...logits.data._stride],
+            ));
+            grad.data.gradScale = gradOutput.item() / rows;
+            return [grad, new Tensor(TensorData.fill(targets.shape(), 0))];
+        }
         const [logits, targets, max, sumExp] = ctx.savedValues as Tensor[];
         return [
             new Tensor(crossEntropyBackward(gradOutput.data, logits.data, targets.data, max.data, sumExp.data)),

@@ -1172,7 +1172,7 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local
         }
         workgroupBarrier();
     }
-    if (row < m && col < n) { out[p[11] + row * p[3] + col * p[4]] = total; }
+    if (row < m && col < n) { out[p[11] + row * p[3] + col * p[4]] = total * bitcast<f32>(p[12]); }
 }`;
 
 export const CONV1D_SHADER = `

@@ -57,6 +57,13 @@ export type CrossEntropyNative = (
     sumExp: NativeStorage, sumExpShape: Shape, sumExpStride: Stride,
 ) => void;
 
+export type CrossEntropyFusedNative = (
+    out: NativeStorage, outShape: Shape, outStride: Stride,
+    logits: NativeStorage, logitsShape: Shape, logitsStride: Stride,
+    targets: NativeStorage, targetsShape: Shape, targetsStride: Stride,
+    writeGrad: boolean,
+) => void;
+
 export type CrossEntropyBackwardNative = (
     gradLogits: NativeStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
     gradOut: NativeStorage, gradOutShape: Shape, gradOutStride: Stride,
@@ -127,7 +134,12 @@ export type NativeAddon = {
     reduceMax: ReduceNative;
     reduceSum: ReduceNative;
     reduceProd: ReduceNative;
-    matmul: ZipNative;
+    matmul: (
+        out: NativeStorage, outShape: Shape, outStride: Stride,
+        a: NativeStorage, aShape: Shape, aStride: Stride,
+        b: NativeStorage, bShape: Shape, bStride: Stride,
+        alpha?: number,
+    ) => void;
     conv1d: ConvNative;
     conv2d: ConvNative;
     alloc: (numel: number, fill?: number) => NativeStorage;
@@ -188,6 +200,7 @@ export type NativeAddon = {
     logSoftmax: ReduceNative;
     logSoftmaxBackward: SoftmaxBackwardNative;
     crossEntropy: CrossEntropyNative;
+    crossEntropyFused: CrossEntropyFusedNative;
     crossEntropyBackward: CrossEntropyBackwardNative;
     rope: RopeNative;
     ropeBackward: RopeNative;

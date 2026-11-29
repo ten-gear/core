@@ -42,6 +42,7 @@ export interface DeviceBackend {
         out: BackendStorage, outShape: Shape, outStride: Stride,
         a: BackendStorage, aShape: Shape, aStride: Stride,
         b: BackendStorage, bShape: Shape, bStride: Stride,
+        alpha?: number,
     ): void;
     conv1d(
         out: BackendStorage, outShape: Shape, outStride: Stride,

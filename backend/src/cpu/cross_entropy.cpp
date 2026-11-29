@@ -119,6 +119,18 @@ void cross_entropy(
     out.data[0] = total / static_cast<float>(rows);
 }
 
+void cross_entropy_fused(const View& out, const View& logits, const View& targets, bool write_grad) {
+    if constexpr (TSGRAD_HAS_CUDA) {
+        tsgrad::cuda::cross_entropy_fused(out, logits, targets, write_grad);
+        return;
+    }
+    (void)out;
+    (void)logits;
+    (void)targets;
+    (void)write_grad;
+    throw std::runtime_error("crossEntropy fused forward is only available on CUDA");
+}
+
 void cross_entropy_backward(
     const View& grad_logits, const View& grad_out, const View& logits, const View& targets,
     const View& maximum, const View& sum_exp
