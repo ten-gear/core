@@ -68,7 +68,6 @@ add_library(tsgrad_native SHARED
     src/cpu/embedding.cpp
     src/cpu/layernorm.cpp
     src/cpu/softmax.cpp
-    src/cpu/cross_entropy.cpp
     src/cpu/rope.cpp
     src/cpu/attention.cpp
 )
@@ -141,7 +140,6 @@ if(TSGRAD_CUDA)
             src/cuda/embedding.cu
             src/cuda/layernorm.cu
             src/cuda/softmax.cu
-            src/cuda/cross_entropy.cu
             src/cuda/rope.cu
             src/cuda/attention.cu
         )

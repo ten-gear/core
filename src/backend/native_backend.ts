@@ -59,22 +59,8 @@ export class NativeBackend implements DeviceBackend {
 
     matmul(out: BackendStorage, outShape: Shape, outStride: Stride,
         a: BackendStorage, aShape: Shape, aStride: Stride,
-        b: BackendStorage, bShape: Shape, bStride: Stride, alpha = 1): void {
-        this.addon.matmul(nativeStorage(out), outShape, outStride, nativeStorage(a), aShape, aStride, nativeStorage(b), bShape, bStride, alpha);
-    }
-
-    crossEntropyFused(
-        out: BackendStorage, outShape: Shape, outStride: Stride,
-        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
-        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
-        writeGrad: boolean,
-    ): void {
-        this.addon.crossEntropyFused(
-            nativeStorage(out), outShape, outStride,
-            nativeStorage(logits), logitsShape, logitsStride,
-            nativeStorage(targets), targetsShape, targetsStride,
-            writeGrad,
-        );
+        b: BackendStorage, bShape: Shape, bStride: Stride): void {
+        this.addon.matmul(nativeStorage(out), outShape, outStride, nativeStorage(a), aShape, aStride, nativeStorage(b), bShape, bStride);
     }
     conv1d(out: BackendStorage, outShape: Shape, outStride: Stride,
         input: BackendStorage, inShape: Shape, inStride: Stride,
@@ -240,40 +226,6 @@ export class NativeBackend implements DeviceBackend {
             nativeStorage(gradInput), gradInputShape, gradInputStride,
             nativeStorage(gradOutput), gradOutputShape, gradOutputStride,
             nativeStorage(out), outShape, outStride, dim,
-        );
-    }
-
-    crossEntropy(
-        out: BackendStorage, outShape: Shape, outStride: Stride,
-        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
-        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
-        max: BackendStorage, maxShape: Shape, maxStride: Stride,
-        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
-    ): void {
-        this.addon.crossEntropy(
-            nativeStorage(out), outShape, outStride,
-            nativeStorage(logits), logitsShape, logitsStride,
-            nativeStorage(targets), targetsShape, targetsStride,
-            nativeStorage(max), maxShape, maxStride,
-            nativeStorage(sumExp), sumExpShape, sumExpStride,
-        );
-    }
-
-    crossEntropyBackward(
-        gradLogits: BackendStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
-        gradOut: BackendStorage, gradOutShape: Shape, gradOutStride: Stride,
-        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
-        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
-        max: BackendStorage, maxShape: Shape, maxStride: Stride,
-        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
-    ): void {
-        this.addon.crossEntropyBackward(
-            nativeStorage(gradLogits), gradLogitsShape, gradLogitsStride,
-            nativeStorage(gradOut), gradOutShape, gradOutStride,
-            nativeStorage(logits), logitsShape, logitsStride,
-            nativeStorage(targets), targetsShape, targetsStride,
-            nativeStorage(max), maxShape, maxStride,
-            nativeStorage(sumExp), sumExpShape, sumExpStride,
         );
     }
 

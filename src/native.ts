@@ -49,30 +49,6 @@ export type LayerNormBackwardNative = (
     invStd: NativeStorage, invStdShape: Shape, invStdStride: Stride,
 ) => void;
 
-export type CrossEntropyNative = (
-    out: NativeStorage, outShape: Shape, outStride: Stride,
-    logits: NativeStorage, logitsShape: Shape, logitsStride: Stride,
-    targets: NativeStorage, targetsShape: Shape, targetsStride: Stride,
-    max: NativeStorage, maxShape: Shape, maxStride: Stride,
-    sumExp: NativeStorage, sumExpShape: Shape, sumExpStride: Stride,
-) => void;
-
-export type CrossEntropyFusedNative = (
-    out: NativeStorage, outShape: Shape, outStride: Stride,
-    logits: NativeStorage, logitsShape: Shape, logitsStride: Stride,
-    targets: NativeStorage, targetsShape: Shape, targetsStride: Stride,
-    writeGrad: boolean,
-) => void;
-
-export type CrossEntropyBackwardNative = (
-    gradLogits: NativeStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
-    gradOut: NativeStorage, gradOutShape: Shape, gradOutStride: Stride,
-    logits: NativeStorage, logitsShape: Shape, logitsStride: Stride,
-    targets: NativeStorage, targetsShape: Shape, targetsStride: Stride,
-    max: NativeStorage, maxShape: Shape, maxStride: Stride,
-    sumExp: NativeStorage, sumExpShape: Shape, sumExpStride: Stride,
-) => void;
-
 export type SoftmaxBackwardNative = (
     gradInput: NativeStorage, gradInputShape: Shape, gradInputStride: Stride,
     gradOutput: NativeStorage, gradOutputShape: Shape, gradOutputStride: Stride,
@@ -134,12 +110,7 @@ export type NativeAddon = {
     reduceMax: ReduceNative;
     reduceSum: ReduceNative;
     reduceProd: ReduceNative;
-    matmul: (
-        out: NativeStorage, outShape: Shape, outStride: Stride,
-        a: NativeStorage, aShape: Shape, aStride: Stride,
-        b: NativeStorage, bShape: Shape, bStride: Stride,
-        alpha?: number,
-    ) => void;
+    matmul: ZipNative;
     conv1d: ConvNative;
     conv2d: ConvNative;
     alloc: (numel: number, fill?: number) => NativeStorage;
@@ -199,9 +170,6 @@ export type NativeAddon = {
     softmaxBackward: SoftmaxBackwardNative;
     logSoftmax: ReduceNative;
     logSoftmaxBackward: SoftmaxBackwardNative;
-    crossEntropy: CrossEntropyNative;
-    crossEntropyFused: CrossEntropyFusedNative;
-    crossEntropyBackward: CrossEntropyBackwardNative;
     rope: RopeNative;
     ropeBackward: RopeNative;
     attention: AttentionNative;

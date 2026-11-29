@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -29,7 +30,7 @@ namespace tsgrad::cuda {
 __global__ void matmul_kernel(float* out, int32_t out_stride_m, int32_t out_stride_n,
     const float* a, int32_t a_stride_m, int32_t a_stride_k,
     const float* b, int32_t b_stride_k, int32_t b_stride_n,
-    int32_t M, int32_t N, int32_t K, float alpha) {
+    int32_t M, int32_t N, int32_t K) {
     int32_t column = blockIdx.x * blockDim.x + threadIdx.x;
     int32_t row = blockIdx.y * blockDim.y + threadIdx.y;
     if (row >= M || column >= N) return;
@@ -44,7 +45,7 @@ __global__ void matmul_kernel(float* out, int32_t out_stride_m, int32_t out_stri
         b_pos += b_stride_k;
     }
 
-    out[row * out_stride_m + column * out_stride_n] = cur * alpha;
+    out[row * out_stride_m + column * out_stride_n] = cur;
 }
 
 namespace {
@@ -94,16 +95,14 @@ void check_nonnegative(const View& v) {
 void throw_incompatible(const View& a, const View& b) {
     std::span<const int32_t> aview{a.shape, static_cast<size_t>(a.rank)};
     std::span<const int32_t> bview{b.shape, static_cast<size_t>(b.rank)};
-    throw std::runtime_error("Incompatible shapes for matrix mul, a: " + shapeText(aview) + ", b: " + shapeText(bview));
+    throw std::runtime_error(std::format("Incompatible shapes for matrix mul, a: {}, b: {}", shapeText(aview), shapeText(bview)));
 }
 
 void throw_incompatible(const View& out, const View& a, const View& b) {
     std::span<const int32_t> oview{out.shape, static_cast<size_t>(out.rank)};
     std::span<const int32_t> aview{a.shape, static_cast<size_t>(a.rank)};
     std::span<const int32_t> bview{b.shape, static_cast<size_t>(b.rank)};
-    throw std::runtime_error(
-        "Incompatible shapes for matrix mul, out: " + shapeText(oview)
-        + ", a: " + shapeText(aview) + ", b: " + shapeText(bview));
+    throw std::runtime_error(std::format("Incompatible shapes for matrix mul, out: {}, a: {}, b: {}", shapeText(oview), shapeText(aview), shapeText(bview)));
 }
 
 bool out_matches(const View& out, const View& a, int32_t n) {
@@ -198,7 +197,7 @@ void check_output_disjoint(const View& out, int32_t m, int32_t n, int batch) {
     }
 }
 
-void launch_matmul(const View& out, const View& a, const View& b, int32_t m, int32_t n, int32_t k, int batch, float alpha, cudaStream_t stream) {
+void launch_matmul(const View& out, const View& a, const View& b, int32_t m, int32_t n, int32_t k, int batch, cudaStream_t stream) {
     dim3 threads(32, 8);
     dim3 blocks((n + threads.x - 1) / threads.x, (m + threads.y - 1) / threads.y);
     const int32_t rank = a.rank;
@@ -208,7 +207,7 @@ void launch_matmul(const View& out, const View& a, const View& b, int32_t m, int
             out.data, out.stride[0], out.stride[1],
             a.data, a.stride[0], a.stride[1],
             b.data, b.stride[0], b.stride[1],
-            m, n, k, alpha
+            m, n, k
         );
         return;
     }
@@ -224,13 +223,14 @@ void launch_matmul(const View& out, const View& a, const View& b, int32_t m, int
             out.data + out_off, out.stride[rank - 2], out.stride[rank - 1],
             a.data + a_off, a.stride[rank - 2], a.stride[rank - 1],
             b.data + b_off, b.stride[rank - 2], b.stride[rank - 1],
-            m, n, k, alpha
+            m, n, k
         );
     }
 }
 
 void gemm(cublasHandle_t handle, cublasOperation_t trans_a, cublasOperation_t trans_b, cublasOperation_t trans_c,
-    int32_t m, int32_t n, int32_t k, const float* a, int lda, const float* b, int ldb, float* c, int ldc, float alpha) {
+    int32_t m, int32_t n, int32_t k, const float* a, int lda, const float* b, int ldb, float* c, int ldc) {
+    const float alpha = 1;
     const float beta = 0;
     if (trans_c == CUBLAS_OP_N) {
         check_cublas(cublasSgemm(
@@ -252,7 +252,8 @@ void gemm_batched(cublasHandle_t handle, cublasOperation_t trans_a, cublasOperat
     int32_t m, int32_t n, int32_t k,
     const float* a, int lda, long long stride_a,
     const float* b, int ldb, long long stride_b,
-    float* c, int ldc, long long stride_c, int batch, float alpha) {
+    float* c, int ldc, long long stride_c, int batch) {
+    const float alpha = 1;
     const float beta = 0;
     if (trans_c == CUBLAS_OP_N) {
         check_cublas(cublasSgemmStridedBatched(
@@ -276,11 +277,9 @@ void gemm_batched(cublasHandle_t handle, cublasOperation_t trans_a, cublasOperat
 
 } // namespace
 
-void matmul(const View& out, const View& a, const View& b, float alpha) {
+void matmul(const View& out, const View& a, const View& b) {
     if (out.rank > 16 || a.rank > 16 || b.rank > 16)
-        throw std::runtime_error(
-            "CUDA matmul received exceptionally large shape: "
-            + std::to_string(std::max(std::max(out.rank, a.rank), b.rank)));
+        throw std::runtime_error(std::format("CUDA matmul received exceptionally large shape: {}", std::max(std::max(out.rank, a.rank), b.rank)));
 
     if (!shapes_can_be_mul(a.shape, b.shape, a.rank, b.rank))
         throw_incompatible(a, b);
@@ -309,7 +308,7 @@ void matmul(const View& out, const View& a, const View& b, float alpha) {
         if (is_contiguous(out)) {
             check_cuda(cudaMemsetAsync(out.data, 0, static_cast<size_t>(numel) * sizeof(float), stream), "cudaMemsetAsync");
         } else {
-            launch_matmul(out, a, b, m, n, k, batch, alpha, stream);
+            launch_matmul(out, a, b, m, n, k, batch, stream);
         }
         ctx.checkLastError();
         return;
@@ -345,13 +344,13 @@ void matmul(const View& out, const View& a, const View& b, float alpha) {
 
         cublasHandle_t handle = static_cast<cublasHandle_t>(ctx.getCublas());
         if (batch == 1) {
-            gemm(handle, trans_a, trans_b, trans_c, m, n, k, a.data, lda, b.data, ldb, out.data, ldc, alpha);
+            gemm(handle, trans_a, trans_b, trans_c, m, n, k, a.data, lda, b.data, ldb, out.data, ldc);
         } else {
             gemm_batched(
                 handle, trans_a, trans_b, trans_c, m, n, k,
                 a.data, lda, stride_a,
                 b.data, ldb, stride_b,
-                out.data, ldc, stride_c, batch, alpha
+                out.data, ldc, stride_c, batch
             );
         }
         ctx.checkLastError();
@@ -359,7 +358,7 @@ void matmul(const View& out, const View& a, const View& b, float alpha) {
     }
 
     check_output_disjoint(out, m, n, batch);
-    launch_matmul(out, a, b, m, n, k, batch, alpha, stream);
+    launch_matmul(out, a, b, m, n, k, batch, stream);
     ctx.checkLastError();
 }
 

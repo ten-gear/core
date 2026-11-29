@@ -1,7 +1,7 @@
 import { describe, test, expect, vi } from "vitest"
 import { Tensor, tensorScope } from "../src/tensor.js"
 import { readStorage, TensorData } from "../src/tensor_data";
-import { conv1d, conv2d, crossEntropy, embedding, embeddingBackward, logsoftmax, scatter, softmax, tocontiguous } from "../src/tensor_functions.js";
+import { conv1d, conv2d, embedding, embeddingBackward, logsoftmax, scatter, softmax, tocontiguous } from "../src/tensor_functions.js";
 import { fastConv1d, fastConv2d } from "../src/fast_ops.js";
 import { loadNativeAddon, native } from "../src/native.js";
 import { CpuBackend } from "../src/backend/cpu_backend.js";
@@ -597,100 +597,6 @@ test("softmax and logsoftmax support dimensions, strided views, and fused backwa
                     upstream[offset + col]! - expectedProbabilities[offset + col]! * gradSum,
                 );
         }
-    }
-    finally {
-        setBackendForTesting(previous);
-    }
-});
-
-test("fused crossEntropy matches mean negative log likelihood", () => {
-    const previous = getBackend();
-    setBackendForTesting(new CpuBackend());
-    try {
-        const values = new Float32Array([
-            0.2, -0.4, 1.5,
-            1.0, 0.3, -1.2,
-            -0.7, 0.8, 0.1,
-            0.4, 0.4, 2.0,
-        ]);
-        const labels = [0, 2, 1, 2];
-        const rows = 4;
-        const vocab = 3;
-        const upstream = 2.5;
-        let expected = 0;
-        const expectedGrad = new Float32Array(values.length);
-        for (let row = 0; row < rows; row++) {
-            const offset = row * vocab;
-            let maximum = -Infinity;
-            for (let col = 0; col < vocab; col++)
-                maximum = Math.max(maximum, values[offset + col]!);
-            let sumExp = 0;
-            for (let col = 0; col < vocab; col++)
-                sumExp += Math.exp(values[offset + col]! - maximum);
-            expected += maximum + Math.log(sumExp) - values[offset + labels[row]!]!;
-            for (let col = 0; col < vocab; col++) {
-                const probability = Math.exp(values[offset + col]! - maximum) / sumExp;
-                expectedGrad[offset + col] = upstream / rows * (probability - (col === labels[row] ? 1 : 0));
-            }
-        }
-        expected /= rows;
-
-        const logits = new Tensor(new TensorData(values, [2, 2, 3]));
-        const targets = new Tensor(new TensorData(new Float32Array(labels), [2, 2]));
-        logits._requiresGrad(true);
-        targets._requiresGrad(true);
-        const loss = crossEntropy(logits, targets);
-        expect(loss.item()).toBeCloseTo(expected, 5);
-        loss.backward(new Tensor(new TensorData(new Float32Array([upstream]), [1])));
-        const grad = readStorage(logits.grad!.data._storage);
-        for (let i = 0; i < expectedGrad.length; i++)
-            expect(grad[i]).toBeCloseTo(expectedGrad[i]!, 5);
-        expect(Array.from(readStorage(targets.grad!.data._storage))).toEqual([0, 0, 0, 0]);
-
-        const physical = new Float32Array([0.2, 1.0, -0.4, 0.3, 1.5, -1.2]);
-        const strided = new Tensor(new TensorData(physical, [3, 2])).permute(1, 0);
-        const stridedTargets = new Tensor(new TensorData(new Float32Array([1, 0]), [2]));
-        strided._requiresGrad(true);
-        const stridedLoss = crossEntropy(strided, stridedTargets);
-        let stridedExpected = 0;
-        const logical = [
-            [0.2, -0.4, 1.5],
-            [1.0, 0.3, -1.2],
-        ];
-        const stridedLabels = [1, 0];
-        for (let row = 0; row < 2; row++) {
-            const rowValues = logical[row]!;
-            const maximum = Math.max(...rowValues);
-            const sumExp = rowValues.reduce((total, value) => total + Math.exp(value - maximum), 0);
-            stridedExpected += maximum + Math.log(sumExp) - rowValues[stridedLabels[row]!]!;
-        }
-        expect(stridedLoss.item()).toBeCloseTo(stridedExpected / 2, 5);
-        stridedLoss.backward();
-        const stridedGrad = readStorage(strided.grad!.data._storage);
-        for (let row = 0; row < 2; row++) {
-            const rowValues = logical[row]!;
-            const maximum = Math.max(...rowValues);
-            const sumExp = rowValues.reduce((total, value) => total + Math.exp(value - maximum), 0);
-            for (let col = 0; col < 3; col++) {
-                const probability = Math.exp(rowValues[col]! - maximum) / sumExp;
-                const expectedValue = (probability - (col === stridedLabels[row] ? 1 : 0)) / 2;
-                expect(stridedGrad[row * 3 + col]).toBeCloseTo(expectedValue, 5);
-            }
-        }
-
-        const vector = new Tensor(new TensorData(new Float32Array([0, 0]), [2]));
-        vector._requiresGrad(true);
-        const vectorLoss = crossEntropy(vector, new Tensor(new TensorData(new Float32Array([0]), [])));
-        expect(vectorLoss.item()).toBeCloseTo(Math.log(2), 5);
-        vectorLoss.backward();
-        const vectorGrad = readStorage(vector.grad!.data._storage);
-        expect(vectorGrad[0]).toBeCloseTo(-0.5, 5);
-        expect(vectorGrad[1]).toBeCloseTo(0.5, 5);
-
-        expect(() => crossEntropy(
-            new Tensor(new TensorData(new Float32Array([1, 2, 3]), [3])),
-            new Tensor(new TensorData(new Float32Array([1.5]), [])),
-        )).toThrow(/outside the class dimension/);
     }
     finally {
         setBackendForTesting(previous);

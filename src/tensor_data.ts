@@ -83,9 +83,6 @@ export class TensorData{
     shape: UserShape;
     dims: number;
     size: number;
-    // Multiplier applied by matmul (as cuBLAS alpha) and by reductions' consumers.
-    // Cross-entropy stores (softmax - one_hot) and sets this to grad_out / rows.
-    gradScale = 1;
     private _ownsStorage: boolean;
     private _released = false;
 
@@ -166,8 +163,6 @@ export class TensorData{
             newShape[i] = this._shape[order[i]];
             newStride[i] = this._stride[order[i]];
         }
-        const out = TensorData.share(this._storage, newShape, newStride);
-        out.gradScale = this.gradScale;
-        return out;
+        return TensorData.share(this._storage, newShape, newStride);
     }
 }

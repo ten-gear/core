@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Model, Layer } from "../src/model.js";
 import { Tensor, tensorScope } from "../src/tensor.js";
-import { crossEntropy } from "../src/tensor_functions.js";
+import { logsoftmax } from "../src/tensor_functions.js";
 import { TensorData, writeStorage } from "../src/tensor_data.js";
 import { getBackend, getBackendKind, initBackend } from "../src/backend/index.js";
 import { AdamW } from "../src/optim.js";
@@ -65,6 +65,12 @@ export class GPT2 extends Model {
     forward(ids: Tensor): Tensor {
         return this.head.forward(this.hidden(ids));
     }
+}
+
+export function crossEntropy(logits: Tensor, targets: Tensor): Tensor {
+    const [batch, time] = targets.shape();
+    const nll = logsoftmax(logits, -1).gather(targets.view(batch, time, 1), 2).neg();
+    return nll.sum(0).sum(1).sum(2).div(batch * time);
 }
 
 const VOCAB = 50304;

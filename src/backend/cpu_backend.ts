@@ -100,50 +100,6 @@ function layernormDimensions(
     return [rows, features];
 }
 
-function scalarElements(shape: Shape): number {
-    return shape.reduce((size, dim) => size * dim, 1);
-}
-
-function flatOffset(row: number, shape: Shape, stride: Stride): number {
-    let position = 0;
-    for (let axis = shape.length - 1; axis >= 0; axis--) {
-        const index = row % shape[axis]!;
-        row = Math.trunc(row / shape[axis]!);
-        position += index * stride[axis]!;
-    }
-    return position;
-}
-
-function classIndex(raw: number, vocab: number): number {
-    if (!Number.isFinite(raw))
-        throw new Error('crossEntropy target is outside the class dimension');
-    const index = Math.trunc(raw);
-    if (index !== raw || index < 0 || index >= vocab)
-        throw new Error('crossEntropy target is outside the class dimension');
-    return index;
-}
-
-function crossEntropyLayout(
-    logitsShape: Shape, targetsShape: Shape, maxShape: Shape, sumExpShape: Shape,
-    lossShape: Shape, operation: string,
-): [number, number] {
-    if (logitsShape.length < 1)
-        throw new Error(`${operation} expects logits with rank at least 1`);
-    const vocab = logitsShape[logitsShape.length - 1]!;
-    if (vocab <= 0)
-        throw new Error(`${operation} requires a non-empty class dimension`);
-    if (targetsShape.length !== logitsShape.length - 1
-        || targetsShape.some((size, axis) => size !== logitsShape[axis]))
-        throw new Error(`${operation} targets must match the logits shape except the last dimension`);
-    const rows = scalarElements(logitsShape) / vocab;
-    if (rows <= 0) throw new Error(`${operation} requires at least one row`);
-    if (maxShape.length !== 1 || maxShape[0] !== rows || sumExpShape.length !== 1 || sumExpShape[0] !== rows)
-        throw new Error(`${operation} expects max and sumExp with shape [${rows}]`);
-    if (scalarElements(lossShape) !== 1)
-        throw new Error(`${operation} expects a one-element loss`);
-    return [rows, vocab];
-}
-
 function softmaxDimensions(shape: Shape, dim: number, operation: string): [number, number] {
     if (shape.length < 1) throw new Error(`${operation} expects an input with rank at least 1`);
     if (dim < 0 || dim >= shape.length) throw new Error(`${operation} received dim outside the input rank`);
@@ -194,7 +150,7 @@ export class CpuBackend implements DeviceBackend {
 
     matmul(out: BackendStorage, outShape: Shape, outStride: Stride,
         a: BackendStorage, aShape: Shape, aStride: Stride,
-        b: BackendStorage, bShape: Shape, bStride: Stride, alpha = 1): void {
+        b: BackendStorage, bShape: Shape, bStride: Stride): void {
         if (aShape.length !== bShape.length || aShape.length < 2)
             throw new Error('CPU matmul requires matching ranks of at least 2');
         const rank = aShape.length;
@@ -233,7 +189,7 @@ export class CpuBackend implements DeviceBackend {
                 aPos += aStride[rank - 1]!;
                 bPos += bStride[rank - 2]!;
             }
-            output[outBase + row * outStride[rank - 2]! + col * outStride[rank - 1]!] = total * alpha;
+            output[outBase + row * outStride[rank - 2]! + col * outStride[rank - 1]!] = total;
         }
     }
 
@@ -663,76 +619,6 @@ export class CpuBackend implements DeviceBackend {
             gradOutput, gradOutputShape, gradOutputStride,
             out, outShape, outStride, dim, 'logSoftmaxBackward',
         );
-    }
-
-    crossEntropy(
-        out: BackendStorage, outShape: Shape, _outStride: Stride,
-        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
-        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
-        max: BackendStorage, maxShape: Shape, maxStride: Stride,
-        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
-    ): void {
-        const [rows, vocab] = crossEntropyLayout(
-            logitsShape, targetsShape, maxShape, sumExpShape, outShape, 'crossEntropy',
-        );
-        const loss = host(out);
-        const x = host(logits);
-        const target = host(targets);
-        const maximums = host(max);
-        const sums = host(sumExp);
-        const dim = logitsShape.length - 1;
-        const featureStride = logitsStride[dim]!;
-        let total = 0;
-        for (let row = 0; row < rows; row++) {
-            const base = sliceOffset(row, logitsShape, logitsStride, dim);
-            const index = classIndex(target[flatOffset(row, targetsShape, targetsStride)]!, vocab);
-            let maximum = -Infinity;
-            for (let col = 0; col < vocab; col++)
-                maximum = Math.max(maximum, x[base + col * featureStride]!);
-            let sum = 0;
-            for (let col = 0; col < vocab; col++)
-                sum += Math.exp(x[base + col * featureStride]! - maximum);
-            maximums[row * maxStride[0]!] = maximum;
-            sums[row * sumExpStride[0]!] = sum;
-            total += maximum + Math.log(sum) - x[base + index * featureStride]!;
-        }
-        loss[0] = total / rows;
-    }
-
-    crossEntropyBackward(
-        gradLogits: BackendStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
-        gradOut: BackendStorage, gradOutShape: Shape, _gradOutStride: Stride,
-        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
-        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
-        max: BackendStorage, maxShape: Shape, maxStride: Stride,
-        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
-    ): void {
-        const [rows, vocab] = crossEntropyLayout(
-            logitsShape, targetsShape, maxShape, sumExpShape, gradOutShape, 'crossEntropyBackward',
-        );
-        if (!sameShape(gradLogitsShape, logitsShape))
-            throw new Error('crossEntropyBackward gradient shape mismatch');
-        const dx = host(gradLogits);
-        const x = host(logits);
-        const target = host(targets);
-        const maximums = host(max);
-        const sums = host(sumExp);
-        const dim = logitsShape.length - 1;
-        const featureStride = logitsStride[dim]!;
-        const gradStride = gradLogitsStride[dim]!;
-        const scale = host(gradOut)[0]! / rows;
-        for (let row = 0; row < rows; row++) {
-            const base = sliceOffset(row, logitsShape, logitsStride, dim);
-            const gradBase = sliceOffset(row, gradLogitsShape, gradLogitsStride, dim);
-            const index = classIndex(target[flatOffset(row, targetsShape, targetsStride)]!, vocab);
-            const maximum = maximums[row * maxStride[0]!]!;
-            const inverse = 1 / sums[row * sumExpStride[0]!]!;
-            for (let col = 0; col < vocab; col++) {
-                const probability = Math.exp(x[base + col * featureStride]! - maximum) * inverse;
-                dx[gradBase + col * gradStride] = scale * probability;
-            }
-            dx[gradBase + index * gradStride] -= scale;
-        }
     }
 
     private ropeImpl(backward: boolean,

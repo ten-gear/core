@@ -9,7 +9,7 @@
 // Leading dimensions are a batch and must match. Both inputs have the same rank, at least 2.
 // Strides are not necessarily contiguous, because permute shares storage.
 //
-// CUDA handoff: tsgrad::cuda::matmul(out, a, b, alpha), defined in src/cuda/matmul.cu.
+// CUDA handoff: tsgrad::cuda::matmul(out, a, b), defined in src/cuda/matmul.cu.
 
 namespace tsgrad {
 
@@ -21,9 +21,9 @@ bool shapes_can_be_mul(const int32_t* a_shape, const int32_t* b_shape, int32_t a
     return a_shape[a_rank - 1] == b_shape[b_rank - 2];
 }
 
-void matmul(const View& out, const View& a, const View& b, float alpha) {
+void matmul(const View& out, const View& a, const View& b) {
     if constexpr (TSGRAD_HAS_CUDA){
-        tsgrad::cuda::matmul(out, a, b, alpha);
+        tsgrad::cuda::matmul(out, a, b);
         return;
     }
     else{
@@ -59,7 +59,7 @@ void matmul(const View& out, const View& a, const View& b, float alpha) {
                     b_pos += b.stride[0];
                 }
 
-                out.data[row * out.stride[0] + column * out.stride[1]] = cur * alpha;
+                out.data[row * out.stride[0] + column * out.stride[1]] = cur;
             }
             return;
         }
@@ -102,7 +102,7 @@ void matmul(const View& out, const View& a, const View& b, float alpha) {
                     b_pos += b.stride[rank - 2];
                 }
 
-                out.data[out_base + static_cast<long long>(row) * out.stride[rank - 2] + static_cast<long long>(column) * out.stride[rank - 1]] = cur * alpha;
+                out.data[out_base + static_cast<long long>(row) * out.stride[rank - 2] + static_cast<long long>(column) * out.stride[rank - 1]] = cur;
             }
         }
     }

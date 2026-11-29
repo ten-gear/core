@@ -59,10 +59,9 @@ void reduce_max(const View& out, const View& in, int32_t dim);
 void reduce_sum(const View& out, const View& in, int32_t dim);
 void reduce_prod(const View& out, const View& in, int32_t dim);
 
-// out[..., M, N] = alpha * a[..., M, K] @ b[..., K, N]. Batch dimensions must match.
-// Strides included. alpha is the cuBLAS scale: cross-entropy stores an unscaled
-// gradient and folds grad_out / rows into this argument.
-void matmul(const View& out, const View& a, const View& b, float alpha = 1.0f);
+// out[..., M, N] = a[..., M, K] @ b[..., K, N]. Batch dimensions must match.
+// Strides included.
+void matmul(const View& out, const View& a, const View& b);
 
 // conv1d: out [batch, outChannels, outWidth], input [batch, inChannels, width],
 // weight [outChannels, inChannels, kWidth].
@@ -103,19 +102,6 @@ void softmax(const View& out, const View& input, int32_t dim);
 void softmax_backward(const View& grad_in, const View& grad_out, const View& out, int32_t dim);
 void logsoftmax(const View& out, const View& input, int32_t dim);
 void logsoftmax_backward(const View& grad_in, const View& grad_out, const View& out, int32_t dim);
-
-// Mean negative log-likelihood over the last dimension.
-// logits are [..., classes]. targets are the leading shape and store class ids.
-// max and sum_exp are [rows]. out is one element.
-void cross_entropy(
-    const View& out, const View& logits, const View& targets,
-    const View& max, const View& sum_exp);
-void cross_entropy_backward(
-    const View& grad_logits, const View& grad_out, const View& logits, const View& targets,
-    const View& max, const View& sum_exp);
-// One-pass loss. When write_grad is set, logits are overwritten with the unscaled
-// (softmax - one_hot). grad_out / rows is applied later by the matmul that consumes it.
-void cross_entropy_fused(const View& out, const View& logits, const View& targets, bool write_grad);
 
 // Rotate pairs in the last dimension. in and out are [..., seq, headDim], headDim even.
 // sin and cos are [positions, headDim/2]. Token t reads table row t + offset.
@@ -190,8 +176,8 @@ void reduce_sum(const View& out, const View& in, int32_t dim);
 void reduce_prod(const View& out, const View& in, int32_t dim);
 
 // Leading dimensions are a batch. A uniform stride goes to cuBLAS.
-// The stride kernel covers every other layout. alpha scales the product.
-void matmul(const View& out, const View& a, const View& b, float alpha = 1.0f);
+// The stride kernel covers every other layout.
+void matmul(const View& out, const View& a, const View& b);
 
 void conv1d(const View& out, const View& input, const View& weight, bool reverse);
 void conv2d(const View& out, const View& input, const View& weight, bool reverse);
@@ -215,14 +201,6 @@ void softmax_backward(
 void logsoftmax(const View& out, const View& input, int32_t dim);
 void logsoftmax_backward(
     const View& grad_in, const View& grad_out, const View& out, int32_t dim);
-
-void cross_entropy(
-    const View& out, const View& logits, const View& targets,
-    const View& max, const View& sum_exp);
-void cross_entropy_backward(
-    const View& grad_logits, const View& grad_out, const View& logits, const View& targets,
-    const View& max, const View& sum_exp);
-void cross_entropy_fused(const View& out, const View& logits, const View& targets, bool write_grad);
 
 void rope(const View& out, const View& in, const View& sin, const View& cos, int32_t offset);
 void rope_backward(const View& grad_in, const View& grad_out, const View& sin, const View& cos, int32_t offset);
