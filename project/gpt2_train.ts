@@ -5,7 +5,7 @@ import { Model, Layer } from "../src/model.js";
 import { Tensor, tensorScope } from "../src/tensor.js";
 import { logsoftmax } from "../src/tensor_functions.js";
 import { TensorData, writeStorage } from "../src/tensor_data.js";
-import { getBackendKind, initBackend } from "../src/backend/index.js";
+import { getBackend, getBackendKind, initBackend, synchronizeBackend } from "../src/backend/index.js";
 import { AdamW } from "../src/optim.js";
 import * as layers from "../src/layers.js";
 import { loadLatestCheckpoint, saveCheckpoint } from "./checkpoint.js";
@@ -13,7 +13,7 @@ import { hellaswagAccuracy } from "./hellaswag_eval.js";
 import { hellaswagIsEncoded, loadHellaSwagExamples } from "./hellaswag_data.js";
 import { MetricsLog, peakMemoryMb, shouldLogMetrics, tensorL2, type MetricRow } from "./metrics.js";
 import { prepareHellaSwag } from "./prepare_hellaswag.js";
-import { fixedBatch, loadTokenFile, Random, sampleBatch, type TokenSplit } from "./tinystories_data.js";
+import { fixedBatch, loadTokenFile, Random, sampleBatch, type TokenSplit, copyTokenWindow } from "./tinystories_data.js";
 
 const WEIGHT_STD = 0.02;
 
@@ -91,6 +91,7 @@ const RESUME_CHECKPOINT = false;
 const CHECKPOINT_EVERY = 100;
 const MONITOR = true;
 const MONITOR_EVERY = 100;
+const VAL_BATCHES = 100; // 100 * 4096 = 409600 tokens
 const HELLASWAG_MONITOR_EXAMPLES = 256;
 
 const checkpointSpec = {
@@ -143,11 +144,20 @@ export function learningRateAt(step: number, steps: number): number {
 
 function readSteps(): number {
     const raw = process.argv[2];
-    if (raw === undefined) return 1000;
+    if (raw === undefined) return 2000000;
     const steps = Number(raw);
     if (!Number.isInteger(steps) || steps < 1)
         throw new Error(`steps must be a positive integer, received ${raw}`);
     return steps;
+}
+
+async function passMillis<T>(run: () => T): Promise<[T, number, number]> {
+    const cpuStart = performance.now();
+    const value = run();
+    const cpu = performance.now() - cpuStart;
+    const gpuStart = performance.now();
+    await synchronizeBackend();
+    return [value, cpu, performance.now() - gpuStart];
 }
 
 function idsToTensor(values: Float32Array, batch: number, time: number): Tensor {
@@ -168,13 +178,28 @@ async function ensureHellaswag(): Promise<void> {
     await prepareHellaSwag();
 }
 
-function windowLoss(model: GPT2, tokens: Uint16Array): Promise<number> {
-    const batch = fixedBatch(tokens, BATCH_SIZE, BLOCK_SIZE);
-    const loss = crossEntropy(
-        model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE)),
-        idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE),
-    );
-    return loss.itemAsync();
+async function windowLoss(model: GPT2, tokens: Uint16Array): Promise<number> {
+    const span = BATCH_SIZE * BLOCK_SIZE;
+    const available = Math.floor((tokens.length - 1) / span);
+    const count = Math.min(VAL_BATCHES, available);
+    if (count < 1)
+        throw new Error(`validation file needs at least ${span + 1} tokens, found ${tokens.length}`);
+    let total = 0;
+    for (let batch = 0; batch < count; batch++) {
+        const start = batch * span;
+        total += await tensorScope(() => {
+            const input = new Float32Array(span);
+            const target = new Float32Array(span);
+            for (let row = 0; row < BATCH_SIZE; row++)
+                copyTokenWindow(tokens, start + row * BLOCK_SIZE, BLOCK_SIZE, input, target, row);
+            const loss = crossEntropy(
+                model.forward(idsToTensor(input, BATCH_SIZE, BLOCK_SIZE)),
+                idsToTensor(target, BATCH_SIZE, BLOCK_SIZE),
+            );
+            return loss.itemAsync();
+        });
+    }
+    return total / count;
 }
 
 function parameterTensors(model: GPT2, field: "value" | "grad"): Tensor[] {
@@ -317,17 +342,21 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
         for (let step = startStep; step <= steps; step++) {
             optim.lr = learningRateAt(step, steps);
             const stepStarted = performance.now();
-            const lossValue = await tensorScope(() => {
+            const lossValue = await tensorScope(async () => {
                 optim.zeroGrad();
                 const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
-                const logits = model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE));
-                const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE));
-                loss.backward();
+                const input = idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE);
+                const target = idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE);
+                await synchronizeBackend();
+                const [loss, forwardCpu, forwardGpu] = await passMillis(() => crossEntropy(model.forward(input), target));
+                const [, backwardCpu, backwardGpu] = await passMillis(() => loss.backward());
                 optim.step();
-                return loss.itemAsync();
+                const value = await loss.itemAsync();
+                const ms = (cpu: number, gpu: number) => `${cpu.toFixed(1)} ms cpu, ${gpu.toFixed(1)} ms gpu`;
+                console.log(`step ${step}  loss ${value.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
+                return value;
             });
             const stepTimeMs = performance.now() - stepStarted;
-            console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}`);
 
             if (MONITOR && shouldLogMetrics(step, steps, MONITOR_EVERY))
                 await logRow(step, lossValue, stepTimeMs);
