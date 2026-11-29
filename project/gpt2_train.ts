@@ -5,7 +5,7 @@ import { Model, Layer } from "../src/model.js";
 import { Tensor, tensorScope } from "../src/tensor.js";
 import { logsoftmax } from "../src/tensor_functions.js";
 import { TensorData, writeStorage } from "../src/tensor_data.js";
-import { getBackend, getBackendKind, initBackend, synchronizeBackend } from "../src/backend/index.js";
+import { getBackend, getBackendKind, initBackend } from "../src/backend/index.js";
 import { AdamW } from "../src/optim.js";
 import * as layers from "../src/layers.js";
 import { loadLatestCheckpoint, saveCheckpoint } from "./checkpoint.js";
@@ -151,12 +151,18 @@ function readSteps(): number {
     return steps;
 }
 
-async function passMillis<T>(run: () => T): Promise<[T, number, number]> {
+function syncDevice(): void {
+    // CPU and CUDA finish inside this call. Awaiting it inside tensorScope pops the
+    // scope first, so later tensors are never released.
+    void getBackend().synchronize();
+}
+
+function passMillis<T>(run: () => T): [T, number, number] {
     const cpuStart = performance.now();
     const value = run();
     const cpu = performance.now() - cpuStart;
     const gpuStart = performance.now();
-    await synchronizeBackend();
+    syncDevice();
     return [value, cpu, performance.now() - gpuStart];
 }
 
@@ -342,19 +348,21 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
         for (let step = startStep; step <= steps; step++) {
             optim.lr = learningRateAt(step, steps);
             const stepStarted = performance.now();
-            const lossValue = await tensorScope(async () => {
+            const lossValue = await tensorScope(() => {
                 optim.zeroGrad();
                 const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
                 const input = idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE);
                 const target = idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE);
-                await synchronizeBackend();
-                const [loss, forwardCpu, forwardGpu] = await passMillis(() => crossEntropy(model.forward(input), target));
-                const [, backwardCpu, backwardGpu] = await passMillis(() => loss.backward());
+                syncDevice();
+                const [loss, forwardCpu, forwardGpu] = passMillis(() => crossEntropy(model.forward(input), target));
+                const [, backwardCpu, backwardGpu] = passMillis(() => loss.backward());
                 optim.step();
                 const value = await loss.itemAsync();
                 const ms = (cpu: number, gpu: number) => `${cpu.toFixed(1)} ms cpu, ${gpu.toFixed(1)} ms gpu`;
-                console.log(`step ${step}  loss ${value.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
-                return value;
+                return value.then((lossValue) => {
+                    console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
+                    return lossValue;
+                });
             });
             const stepTimeMs = performance.now() - stepStarted;
 
