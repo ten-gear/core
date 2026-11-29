@@ -194,6 +194,40 @@ export function tensorLogSoftmax(
     getBackend().logSoftmax(out, outShape, outStride, input, inShape, inStride, dim);
 }
 
+export function tensorCrossEntropy(
+    out: TensorBuffer, outShape: Shape, outStride: Stride,
+    logits: TensorBuffer, logitsShape: Shape, logitsStride: Stride,
+    targets: TensorBuffer, targetsShape: Shape, targetsStride: Stride,
+    max: TensorBuffer, maxShape: Shape, maxStride: Stride,
+    sumExp: TensorBuffer, sumExpShape: Shape, sumExpStride: Stride,
+): void {
+    getBackend().crossEntropy(
+        out, outShape, outStride,
+        logits, logitsShape, logitsStride,
+        targets, targetsShape, targetsStride,
+        max, maxShape, maxStride,
+        sumExp, sumExpShape, sumExpStride,
+    );
+}
+
+export function tensorCrossEntropyBackward(
+    gradLogits: TensorBuffer, gradLogitsShape: Shape, gradLogitsStride: Stride,
+    gradOut: TensorBuffer, gradOutShape: Shape, gradOutStride: Stride,
+    logits: TensorBuffer, logitsShape: Shape, logitsStride: Stride,
+    targets: TensorBuffer, targetsShape: Shape, targetsStride: Stride,
+    max: TensorBuffer, maxShape: Shape, maxStride: Stride,
+    sumExp: TensorBuffer, sumExpShape: Shape, sumExpStride: Stride,
+): void {
+    getBackend().crossEntropyBackward(
+        gradLogits, gradLogitsShape, gradLogitsStride,
+        gradOut, gradOutShape, gradOutStride,
+        logits, logitsShape, logitsStride,
+        targets, targetsShape, targetsStride,
+        max, maxShape, maxStride,
+        sumExp, sumExpShape, sumExpStride,
+    );
+}
+
 export function tensorLogSoftmaxBackward(
     gradInput: TensorBuffer, gradInputShape: Shape, gradInputStride: Stride,
     gradOutput: TensorBuffer, gradOutputShape: Shape, gradOutputStride: Stride,

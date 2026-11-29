@@ -303,6 +303,154 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid:
 }`;
 }
 
+const CROSS_ENTROPY_HELPERS = `
+${SOFTMAX_HELPERS}
+fn row_position(row_in: u32, shape_offset: u32, stride_offset: u32, rank: u32) -> u32 {
+    var row = row_in;
+    var position = 0u;
+    for (var rev = 0u; rev < rank; rev++) {
+        let axis = rank - 1u - rev;
+        let index = row % params[shape_offset + axis];
+        row = row / params[shape_offset + axis];
+        position += index * params[stride_offset + axis];
+    }
+    return position;
+}
+fn class_index(raw: f32, vocab: u32) -> i32 {
+    let truncated = trunc(raw);
+    if (truncated == raw && truncated >= 0.0 && truncated < f32(vocab)) {
+        return i32(truncated);
+    }
+    return -1;
+}
+`;
+
+export function crossEntropyRowsShader(): string {
+    const logitsShape = 4;
+    const logitsStride = 4 + MAX_DIMS;
+    const targetShape = 4 + MAX_DIMS * 2;
+    const targetStride = 4 + MAX_DIMS * 3;
+    const statStride = 4 + MAX_DIMS * 4;
+    return `
+@group(0) @binding(0) var<storage, read> logits_data: array<f32>;
+@group(0) @binding(1) var<storage, read> targets_data: array<f32>;
+@group(0) @binding(2) var<storage, read_write> nll_data: array<f32>;
+@group(0) @binding(3) var<storage, read_write> max_data: array<f32>;
+@group(0) @binding(4) var<storage, read_write> sum_data: array<f32>;
+@group(0) @binding(5) var<storage, read> params: array<u32>;
+${CROSS_ENTROPY_HELPERS}
+var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+    let vocab = params[0];
+    let rank = params[1];
+    let targets_rank = params[2];
+    let dim = params[3];
+    let input_base = softmax_slice_position(wid.x, ${logitsShape}u, ${logitsStride}u, rank, dim);
+    let input_stride = params[${logitsStride}u + dim];
+    let max_stride = params[${statStride}u];
+    let sum_stride = params[${statStride + 1}u];
+
+    var local_max = -3.402823466e+38;
+    for (var col = tid; col < vocab; col += ${WORKGROUP_SIZE}u) {
+        local_max = max(local_max, logits_data[input_base + col * input_stride]);
+    }
+    partial[tid] = local_max;
+    workgroupBarrier();
+    for (var stride = ${WORKGROUP_SIZE / 2}u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) { partial[tid] = max(partial[tid], partial[tid + stride]); }
+        workgroupBarrier();
+    }
+    let maximum = partial[0];
+
+    var local_sum = 0.0;
+    for (var col = tid; col < vocab; col += ${WORKGROUP_SIZE}u) {
+        local_sum += exp(logits_data[input_base + col * input_stride] - maximum);
+    }
+    partial[tid] = local_sum;
+    workgroupBarrier();
+    for (var stride = ${WORKGROUP_SIZE / 2}u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) { partial[tid] += partial[tid + stride]; }
+        workgroupBarrier();
+    }
+    if (tid == 0u) {
+        let label_pos = row_position(wid.x, ${targetShape}u, ${targetStride}u, targets_rank);
+        let label = class_index(targets_data[label_pos], vocab);
+        let column = select(0u, u32(label), label >= 0);
+        let gathered = logits_data[input_base + column * input_stride];
+        nll_data[wid.x] = maximum + log(partial[0]) - gathered;
+        max_data[wid.x * max_stride] = maximum;
+        sum_data[wid.x * sum_stride] = partial[0];
+    }
+}`;
+}
+
+export function crossEntropyMeanShader(): string {
+    return `
+@group(0) @binding(0) var<storage, read> nll_data: array<f32>;
+@group(0) @binding(1) var<storage, read_write> loss_data: array<f32>;
+@group(0) @binding(2) var<storage, read> params: array<u32>;
+var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(local_invocation_index) tid: u32) {
+    let rows = params[0];
+    var local = 0.0;
+    for (var row = tid; row < rows; row += ${WORKGROUP_SIZE}u) {
+        local += nll_data[row];
+    }
+    partial[tid] = local;
+    workgroupBarrier();
+    for (var stride = ${WORKGROUP_SIZE / 2}u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) { partial[tid] += partial[tid + stride]; }
+        workgroupBarrier();
+    }
+    if (tid == 0u) {
+        loss_data[0] = partial[0] / f32(rows);
+    }
+}`;
+}
+
+export function crossEntropyBackwardShader(): string {
+    const shapeBase = 5;
+    const gradStrideBase = shapeBase + MAX_DIMS;
+    const logitsStrideBase = shapeBase + MAX_DIMS * 2;
+    const targetShape = shapeBase + MAX_DIMS * 3;
+    const targetStride = shapeBase + MAX_DIMS * 4;
+    const statStride = shapeBase + MAX_DIMS * 5;
+    return `
+@group(0) @binding(0) var<storage, read_write> grad_logits_data: array<f32>;
+@group(0) @binding(1) var<storage, read> logits_data: array<f32>;
+@group(0) @binding(2) var<storage, read> targets_data: array<f32>;
+@group(0) @binding(3) var<storage, read> max_data: array<f32>;
+@group(0) @binding(4) var<storage, read> sum_data: array<f32>;
+@group(0) @binding(5) var<storage, read> grad_loss_data: array<f32>;
+@group(0) @binding(6) var<storage, read> params: array<u32>;
+${CROSS_ENTROPY_HELPERS}
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+    let rows = params[0];
+    let vocab = params[1];
+    let rank = params[2];
+    let targets_rank = params[3];
+    let dim = params[4];
+    let input_base = softmax_slice_position(wid.x, ${shapeBase}u, ${logitsStrideBase}u, rank, dim);
+    let grad_base = softmax_slice_position(wid.x, ${shapeBase}u, ${gradStrideBase}u, rank, dim);
+    let input_stride = params[${logitsStrideBase}u + dim];
+    let grad_stride = params[${gradStrideBase}u + dim];
+    let maximum = max_data[wid.x * params[${statStride}u]];
+    let inverse = 1.0 / sum_data[wid.x * params[${statStride + 1}u]];
+    let scale = grad_loss_data[0] / f32(rows);
+    let label_pos = row_position(wid.x, ${targetShape}u, ${targetStride}u, targets_rank);
+    let label = class_index(targets_data[label_pos], vocab);
+    let column = select(0u, u32(label), label >= 0);
+    for (var col = tid; col < vocab; col += ${WORKGROUP_SIZE}u) {
+        var grad = scale * exp(logits_data[input_base + col * input_stride] - maximum) * inverse;
+        if (label >= 0 && col == column) { grad -= scale; }
+        grad_logits_data[grad_base + col * grad_stride] = grad;
+    }
+}`;
+}
+
 export function ropeShader(backward: boolean): string {
     const sign = backward
         ? 'select(-1.0, 1.0, first_half)'

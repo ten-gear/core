@@ -6,6 +6,7 @@ import {
     attentionBackwardQueryShader, attentionShader, CONV1D_SHADER, CONV2D_SHADER, FILL_SHADER,
     EMBEDDING_BACKWARD_CONTIGUOUS_SHADER, EMBEDDING_BACKWARD_SHADER, EMBEDDING_CONTIGUOUS_SHADER, EMBEDDING_SHADER, GATHER_SHADER, MATMUL_SHADER, MAX_DIMS, reduceShader, SCATTER_SHADER, SGD_MOMENTUM_SHADER, SGD_SHADER,
     LAYERNORM_BACKWARD_INPUT_SHADER, LAYERNORM_BACKWARD_PARAMS_SHADER, LAYERNORM_SHADER,
+    crossEntropyBackwardShader, crossEntropyMeanShader, crossEntropyRowsShader,
     ropeShader, softmaxBackwardShader, softmaxShader, stridedMapShader, stridedZipShader, WORKGROUP_SIZE,
 } from './webgpu_kernels.js';
 import { WebGPUStorage } from './webgpu_storage.js';
@@ -46,6 +47,25 @@ function leadingOffset(index: number[], stride: Stride, count: number): number {
 
 function same(a: Shape, b: Shape): boolean {
     return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function crossEntropyLayout(
+    logitsShape: Shape, targetsShape: Shape, maxShape: Shape, sumExpShape: Shape,
+    lossShape: Shape, operation: string,
+): [number, number] {
+    if (logitsShape.length < 1 || logitsShape.length > MAX_DIMS)
+        throw new Error(`WebGPU ${operation} expects logits rank between 1 and ${MAX_DIMS}`);
+    const vocab = logitsShape[logitsShape.length - 1]!;
+    if (vocab <= 0) throw new Error(`${operation} requires a non-empty class dimension`);
+    if (targetsShape.length !== logitsShape.length - 1
+        || targetsShape.some((size, axis) => size !== logitsShape[axis]))
+        throw new Error(`${operation} targets must match the logits shape except the last dimension`);
+    const rows = product(logitsShape) / vocab;
+    if (rows <= 0) throw new Error(`${operation} requires at least one row`);
+    if (maxShape.length !== 1 || maxShape[0] !== rows || sumExpShape.length !== 1 || sumExpShape[0] !== rows)
+        throw new Error(`${operation} expects max and sumExp with shape [${rows}]`);
+    if (product(lossShape) !== 1) throw new Error(`${operation} expects a one-element loss`);
+    return [rows, vocab];
 }
 
 function contiguous(shape: Shape, stride: Stride): boolean {
@@ -799,6 +819,81 @@ export class WebGpuBackend implements DeviceBackend {
             gradOutput, gradOutputShape, gradOutputStride,
             out, outShape, outStride, dim, 'logSoftmaxBackward',
         );
+    }
+
+    crossEntropy(
+        outStorage: BackendStorage, outShape: Shape, _outStride: Stride,
+        logitsStorage: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targetsStorage: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        maxStorage: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExpStorage: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void {
+        const [rows, vocab] = crossEntropyLayout(
+            logitsShape, targetsShape, maxShape, sumExpShape, outShape, 'crossEntropy',
+        );
+        const out = gpuStorage(outStorage);
+        const logits = gpuStorage(logitsStorage);
+        const targets = gpuStorage(targetsStorage);
+        const maximum = gpuStorage(maxStorage);
+        const sumExp = gpuStorage(sumExpStorage);
+        const nll = this.empty(rows);
+        const params = this.params([
+            vocab, logitsShape.length, targetsShape.length, logitsShape.length - 1,
+            ...this.pad(logitsShape), ...this.pad(logitsStride),
+            ...this.pad(targetsShape), ...this.pad(targetsStride),
+            maxStride[0]!, sumExpStride[0]!,
+        ]);
+        this.submit('crossEntropy:rows', crossEntropyRowsShader(), [
+            { binding: 0, resource: { buffer: logits.buffer } },
+            { binding: 1, resource: { buffer: targets.buffer } },
+            { binding: 2, resource: { buffer: nll.buffer } },
+            { binding: 3, resource: { buffer: maximum.buffer } },
+            { binding: 4, resource: { buffer: sumExp.buffer } },
+            { binding: 5, resource: { buffer: params } },
+        ], [rows], [params]);
+        const reduceParams = this.params([rows]);
+        this.submit('crossEntropy:mean', crossEntropyMeanShader(), [
+            { binding: 0, resource: { buffer: nll.buffer } },
+            { binding: 1, resource: { buffer: out.buffer } },
+            { binding: 2, resource: { buffer: reduceParams } },
+        ], [1], [reduceParams]);
+        this.release(nll);
+    }
+
+    crossEntropyBackward(
+        gradLogitsStorage: BackendStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
+        gradOutStorage: BackendStorage, gradOutShape: Shape, _gradOutStride: Stride,
+        logitsStorage: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targetsStorage: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        maxStorage: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExpStorage: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void {
+        const [rows, vocab] = crossEntropyLayout(
+            logitsShape, targetsShape, maxShape, sumExpShape, gradOutShape, 'crossEntropyBackward',
+        );
+        if (!same(gradLogitsShape, logitsShape))
+            throw new Error('crossEntropyBackward gradient shape mismatch');
+        const gradLogits = gpuStorage(gradLogitsStorage);
+        const gradOut = gpuStorage(gradOutStorage);
+        const logits = gpuStorage(logitsStorage);
+        const targets = gpuStorage(targetsStorage);
+        const maximum = gpuStorage(maxStorage);
+        const sumExp = gpuStorage(sumExpStorage);
+        const params = this.params([
+            rows, vocab, logitsShape.length, targetsShape.length, logitsShape.length - 1,
+            ...this.pad(logitsShape), ...this.pad(gradLogitsStride), ...this.pad(logitsStride),
+            ...this.pad(targetsShape), ...this.pad(targetsStride),
+            maxStride[0]!, sumExpStride[0]!,
+        ]);
+        this.submit('crossEntropyBackward', crossEntropyBackwardShader(), [
+            { binding: 0, resource: { buffer: gradLogits.buffer } },
+            { binding: 1, resource: { buffer: logits.buffer } },
+            { binding: 2, resource: { buffer: targets.buffer } },
+            { binding: 3, resource: { buffer: maximum.buffer } },
+            { binding: 4, resource: { buffer: sumExp.buffer } },
+            { binding: 5, resource: { buffer: gradOut.buffer } },
+            { binding: 6, resource: { buffer: params } },
+        ], [rows], [params]);
     }
 
     private ropeImpl(backward: boolean,

@@ -229,6 +229,40 @@ export class NativeBackend implements DeviceBackend {
         );
     }
 
+    crossEntropy(
+        out: BackendStorage, outShape: Shape, outStride: Stride,
+        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        max: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void {
+        this.addon.crossEntropy(
+            nativeStorage(out), outShape, outStride,
+            nativeStorage(logits), logitsShape, logitsStride,
+            nativeStorage(targets), targetsShape, targetsStride,
+            nativeStorage(max), maxShape, maxStride,
+            nativeStorage(sumExp), sumExpShape, sumExpStride,
+        );
+    }
+
+    crossEntropyBackward(
+        gradLogits: BackendStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
+        gradOut: BackendStorage, gradOutShape: Shape, gradOutStride: Stride,
+        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        max: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void {
+        this.addon.crossEntropyBackward(
+            nativeStorage(gradLogits), gradLogitsShape, gradLogitsStride,
+            nativeStorage(gradOut), gradOutShape, gradOutStride,
+            nativeStorage(logits), logitsShape, logitsStride,
+            nativeStorage(targets), targetsShape, targetsStride,
+            nativeStorage(max), maxShape, maxStride,
+            nativeStorage(sumExp), sumExpShape, sumExpStride,
+        );
+    }
+
     rope(out: BackendStorage, outShape: Shape, outStride: Stride,
         input: BackendStorage, inShape: Shape, inStride: Stride,
         sin: BackendStorage, sinShape: Shape, sinStride: Stride,

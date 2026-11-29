@@ -138,6 +138,23 @@ export interface DeviceBackend {
         out: BackendStorage, outShape: Shape, outStride: Stride,
         dim: number,
     ): void;
+    // Mean negative log-likelihood over the last axis. targets match every
+    // leading dimension and store class ids. max and sumExp are one value per row.
+    crossEntropy(
+        out: BackendStorage, outShape: Shape, outStride: Stride,
+        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        max: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void;
+    crossEntropyBackward(
+        gradLogits: BackendStorage, gradLogitsShape: Shape, gradLogitsStride: Stride,
+        gradOut: BackendStorage, gradOutShape: Shape, gradOutStride: Stride,
+        logits: BackendStorage, logitsShape: Shape, logitsStride: Stride,
+        targets: BackendStorage, targetsShape: Shape, targetsStride: Stride,
+        max: BackendStorage, maxShape: Shape, maxStride: Stride,
+        sumExp: BackendStorage, sumExpShape: Shape, sumExpStride: Stride,
+    ): void;
     rope(
         out: BackendStorage, outShape: Shape, outStride: Stride,
         input: BackendStorage, inShape: Shape, inStride: Stride,

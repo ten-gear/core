@@ -103,6 +103,16 @@ void softmax_backward(const View& grad_in, const View& grad_out, const View& out
 void logsoftmax(const View& out, const View& input, int32_t dim);
 void logsoftmax_backward(const View& grad_in, const View& grad_out, const View& out, int32_t dim);
 
+// Mean negative log-likelihood over the last dimension.
+// logits are [..., classes]. targets are the leading shape and store class ids.
+// max and sum_exp are [rows]. out is one element.
+void cross_entropy(
+    const View& out, const View& logits, const View& targets,
+    const View& max, const View& sum_exp);
+void cross_entropy_backward(
+    const View& grad_logits, const View& grad_out, const View& logits, const View& targets,
+    const View& max, const View& sum_exp);
+
 // Rotate pairs in the last dimension. in and out are [..., seq, headDim], headDim even.
 // sin and cos are [positions, headDim/2]. Token t reads table row t + offset.
 // Leading dimensions are independent rows. Strides included. Writes out; it does not add.
@@ -201,6 +211,13 @@ void softmax_backward(
 void logsoftmax(const View& out, const View& input, int32_t dim);
 void logsoftmax_backward(
     const View& grad_in, const View& grad_out, const View& out, int32_t dim);
+
+void cross_entropy(
+    const View& out, const View& logits, const View& targets,
+    const View& max, const View& sum_exp);
+void cross_entropy_backward(
+    const View& grad_logits, const View& grad_out, const View& logits, const View& targets,
+    const View& max, const View& sum_exp);
 
 void rope(const View& out, const View& in, const View& sin, const View& cos, int32_t offset);
 void rope_backward(const View& grad_in, const View& grad_out, const View& sin, const View& cos, int32_t offset);

@@ -875,6 +875,72 @@ Napi::Value bind_attention_backward(const Napi::CallbackInfo& info) {
     return env.Undefined();
 }
 
+Napi::Value bind_cross_entropy(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 15) {
+        throw Napi::TypeError::New(env,
+            "crossEntropy expects (out, outShape, outStride, logits, logitsShape, logitsStride, targets, targetsShape, targetsStride, max, maxShape, maxStride, sumExp, sumExpShape, sumExpStride)");
+    }
+    std::vector<int32_t> out_shape = read_i32_array(env, info[1], "outShape");
+    std::vector<int32_t> out_stride = read_i32_array(env, info[2], "outStride");
+    std::vector<int32_t> logits_shape = read_i32_array(env, info[4], "logitsShape");
+    std::vector<int32_t> logits_stride = read_i32_array(env, info[5], "logitsStride");
+    std::vector<int32_t> targets_shape = read_i32_array(env, info[7], "targetsShape");
+    std::vector<int32_t> targets_stride = read_i32_array(env, info[8], "targetsStride");
+    std::vector<int32_t> max_shape = read_i32_array(env, info[10], "maxShape");
+    std::vector<int32_t> max_stride = read_i32_array(env, info[11], "maxStride");
+    std::vector<int32_t> sum_shape = read_i32_array(env, info[13], "sumExpShape");
+    std::vector<int32_t> sum_stride = read_i32_array(env, info[14], "sumExpStride");
+    check_rank(env, out_shape, out_stride, "out");
+    check_rank(env, logits_shape, logits_stride, "logits");
+    check_rank(env, targets_shape, targets_stride, "targets");
+    check_rank(env, max_shape, max_stride, "max");
+    check_rank(env, sum_shape, sum_stride, "sumExp");
+    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tsgrad::View logits = make_view(env, info[3], logits_shape, logits_stride, "logits");
+    tsgrad::View targets = make_view(env, info[6], targets_shape, targets_stride, "targets");
+    tsgrad::View maximum = make_view(env, info[9], max_shape, max_stride, "max");
+    tsgrad::View sum_exp = make_view(env, info[12], sum_shape, sum_stride, "sumExp");
+    call_native(env, [&](){ tsgrad::cross_entropy(out, logits, targets, maximum, sum_exp); });
+    return env.Undefined();
+}
+
+Napi::Value bind_cross_entropy_backward(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 18) {
+        throw Napi::TypeError::New(env,
+            "crossEntropyBackward expects (gradLogits, gradLogitsShape, gradLogitsStride, gradOut, gradOutShape, gradOutStride, logits, logitsShape, logitsStride, targets, targetsShape, targetsStride, max, maxShape, maxStride, sumExp, sumExpShape, sumExpStride)");
+    }
+    std::vector<int32_t> grad_logits_shape = read_i32_array(env, info[1], "gradLogitsShape");
+    std::vector<int32_t> grad_logits_stride = read_i32_array(env, info[2], "gradLogitsStride");
+    std::vector<int32_t> grad_out_shape = read_i32_array(env, info[4], "gradOutShape");
+    std::vector<int32_t> grad_out_stride = read_i32_array(env, info[5], "gradOutStride");
+    std::vector<int32_t> logits_shape = read_i32_array(env, info[7], "logitsShape");
+    std::vector<int32_t> logits_stride = read_i32_array(env, info[8], "logitsStride");
+    std::vector<int32_t> targets_shape = read_i32_array(env, info[10], "targetsShape");
+    std::vector<int32_t> targets_stride = read_i32_array(env, info[11], "targetsStride");
+    std::vector<int32_t> max_shape = read_i32_array(env, info[13], "maxShape");
+    std::vector<int32_t> max_stride = read_i32_array(env, info[14], "maxStride");
+    std::vector<int32_t> sum_shape = read_i32_array(env, info[16], "sumExpShape");
+    std::vector<int32_t> sum_stride = read_i32_array(env, info[17], "sumExpStride");
+    check_rank(env, grad_logits_shape, grad_logits_stride, "gradLogits");
+    check_rank(env, grad_out_shape, grad_out_stride, "gradOut");
+    check_rank(env, logits_shape, logits_stride, "logits");
+    check_rank(env, targets_shape, targets_stride, "targets");
+    check_rank(env, max_shape, max_stride, "max");
+    check_rank(env, sum_shape, sum_stride, "sumExp");
+    tsgrad::View grad_logits = make_view(env, info[0], grad_logits_shape, grad_logits_stride, "gradLogits");
+    tsgrad::View grad_out = make_view(env, info[3], grad_out_shape, grad_out_stride, "gradOut");
+    tsgrad::View logits = make_view(env, info[6], logits_shape, logits_stride, "logits");
+    tsgrad::View targets = make_view(env, info[9], targets_shape, targets_stride, "targets");
+    tsgrad::View maximum = make_view(env, info[12], max_shape, max_stride, "max");
+    tsgrad::View sum_exp = make_view(env, info[15], sum_shape, sum_stride, "sumExp");
+    call_native(env, [&](){
+        tsgrad::cross_entropy_backward(grad_logits, grad_out, logits, targets, maximum, sum_exp);
+    });
+    return env.Undefined();
+}
+
 void export_conv(Napi::Env env, Napi::Object& exports, const char* name, ConvFn fn) {
     exports.Set(name, Napi::Function::New(env, [fn](const Napi::CallbackInfo& info) {
         return bind_conv(info, fn);
@@ -925,6 +991,8 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
     exports.Set("embeddingBackward", Napi::Function::New(env, bind_embedding_backward));
     exports.Set("layernorm", Napi::Function::New(env, bind_layernorm));
     exports.Set("layernormBackward", Napi::Function::New(env, bind_layernorm_backward));
+    exports.Set("crossEntropy", Napi::Function::New(env, bind_cross_entropy));
+    exports.Set("crossEntropyBackward", Napi::Function::New(env, bind_cross_entropy_backward));
     exports.Set("sgd", Napi::Function::New(env, bind_sgd));
     exports.Set("sgdMomentum", Napi::Function::New(env, bind_sgd_momentum));
     exports.Set("adamw", Napi::Function::New(env, bind_adamw));

@@ -5,7 +5,7 @@ import * as operators from "./operators.js";
 // swap out if wanted, tensor_ops has non-multithreaded, the fastTensor stuff is multithreaded
 //import { tensorMap, tensorZip, tensorReduce } from "./tensor_ops.js";
 //import {/*fastTensorMap as tensorMap, fastTensorZip as tensorZip, fastTensorReduce as tensorReduce, fastMatMul as matMul,*/ fastConv1d as tensorConv1d, fastConv2d as tensorConv2d} from "./fast_ops.js";
-import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward } from "./native_ops.js"
+import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorCrossEntropy, tensorCrossEntropyBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward } from "./native_ops.js"
 import { randomFloat } from "./helperfunctions.js";
 
 export function neg(a: TensorData): TensorData{
@@ -368,6 +368,51 @@ export function logsoftmaxData(input: TensorData, dim: number): TensorData {
     return out;
 }
 
+export type CrossEntropyForwardResult = {
+    loss: TensorData;
+    max: TensorData;
+    sumExp: TensorData;
+};
+
+// Mean negative log-likelihood. The class dimension is the last axis.
+export function crossEntropyData(logits: TensorData, targets: TensorData): CrossEntropyForwardResult {
+    if (logits.dims < 1) throw new Error('crossEntropy expects logits with rank at least 1');
+    const vocab = logits._shape[logits.dims - 1]!;
+    if (vocab <= 0) throw new Error('crossEntropy requires a non-empty class dimension');
+    const leading = logits._shape.slice(0, -1);
+    if (targets.dims !== leading.length || leading.some((size, axis) => size !== targets._shape[axis]))
+        throw new Error('crossEntropy targets must match the logits shape except the last dimension');
+    const rows = logits.size / vocab;
+    if (rows <= 0) throw new Error('crossEntropy requires at least one row');
+
+    const loss = TensorData.empty([1]);
+    const max = TensorData.empty([rows]);
+    const sumExp = TensorData.empty([rows]);
+    tensorCrossEntropy(
+        loss._storage, loss._shape, loss._stride,
+        logits._storage, logits._shape, logits._stride,
+        targets._storage, targets._shape, targets._stride,
+        max._storage, max._shape, max._stride,
+        sumExp._storage, sumExp._shape, sumExp._stride,
+    );
+    return { loss, max, sumExp };
+}
+
+export function crossEntropyBackward(
+    gradOutput: TensorData, logits: TensorData, targets: TensorData, max: TensorData, sumExp: TensorData,
+): TensorData {
+    const gradLogits = TensorData.empty(logits.shape);
+    tensorCrossEntropyBackward(
+        gradLogits._storage, gradLogits._shape, gradLogits._stride,
+        gradOutput._storage, gradOutput._shape, gradOutput._stride,
+        logits._storage, logits._shape, logits._stride,
+        targets._storage, targets._shape, targets._stride,
+        max._storage, max._shape, max._stride,
+        sumExp._storage, sumExp._shape, sumExp._stride,
+    );
+    return gradLogits;
+}
+
 export function logsoftmaxBackward(gradOutput: TensorData, out: TensorData, dim: number): TensorData {
     const normalizedDim = normalizeDim(dim, out.dims, 'logsoftmaxBackward');
     const gradInput = TensorData.empty(out.shape);
@@ -578,6 +623,10 @@ export function softmax(input: Tensor, dim: number): Tensor{
 
 export function logsoftmax(input: Tensor, dim: number): Tensor{
     return Tensor.apply(LogSoftmax(dim), input);
+}
+
+export function crossEntropy(logits: Tensor, targets: Tensor): Tensor {
+    return Tensor.apply(CrossEntropy, logits, targets);
 }
 
 export function rope(input: Tensor, sin: Tensor, cos: Tensor, offset: number = 0): Tensor {
@@ -875,6 +924,27 @@ export function Softmax(dim: number): typeof TensorFunction {
             return [new Tensor(softmaxBackward(gradOutput.data, result.data, dim))];
         }
     };
+}
+
+export class CrossEntropy extends TensorFunction {
+    static forward(ctx: Context, logits: Tensor, targets: Tensor): Tensor {
+        const result = crossEntropyData(logits.data, targets.data);
+        if (ctx.noGrad) {
+            result.max.release();
+            result.sumExp.release();
+        } else {
+            ctx.saveForBackward(logits, targets, new Tensor(result.max), new Tensor(result.sumExp));
+        }
+        return new Tensor(result.loss);
+    }
+
+    static backward(ctx: Context, gradOutput: Tensor): Tensor[] {
+        const [logits, targets, max, sumExp] = ctx.savedValues as Tensor[];
+        return [
+            new Tensor(crossEntropyBackward(gradOutput.data, logits.data, targets.data, max.data, sumExp.data)),
+            new Tensor(TensorData.fill(targets.shape(), 0)),
+        ];
+    }
 }
 
 export function LogSoftmax(dim: number): typeof TensorFunction {
