@@ -357,7 +357,7 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
                 const [loss, forwardCpu, forwardGpu] = passMillis(() => crossEntropy(model.forward(input), target));
                 const [, backwardCpu, backwardGpu] = passMillis(() => loss.backward());
                 optim.step();
-                const value = await loss.itemAsync();
+                const value = loss.itemAsync();
                 const ms = (cpu: number, gpu: number) => `${cpu.toFixed(1)} ms cpu, ${gpu.toFixed(1)} ms gpu`;
                 return value.then((lossValue) => {
                     console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
