@@ -94,6 +94,10 @@ const MONITOR_EVERY = 100;
 const VAL_BATCHES = 100; // 100 * 4096 = 409600 tokens
 const HELLASWAG_MONITOR_EXAMPLES = 256;
 
+let EFFECTIVE_STEP_SIZES_INDEX = 0;
+const EFFECTIVE_STEP_SIZES = [8, 16, 32, 64];
+let EFFECTIVE_STEP_SIZE = EFFECTIVE_STEP_SIZES[EFFECTIVE_STEP_SIZES_INDEX];
+
 const checkpointSpec = {
     model: {
         vocab: VOCAB,
@@ -344,27 +348,32 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
             await logRow(0, null, null);
         }
 
+        const interval = startStep / EFFECTIVE_STEP_SIZES.length;
         const started = performance.now();
         for (let step = startStep; step <= steps; step++) {
+            if (step > 0 && step % interval == 0){
+                EFFECTIVE_STEP_SIZES_INDEX += 1;
+                EFFECTIVE_STEP_SIZE = EFFECTIVE_STEP_SIZES[EFFECTIVE_STEP_SIZES_INDEX];
+            }
+
             optim.lr = learningRateAt(step, steps);
+
+            if (step % EFFECTIVE_STEP_SIZE == 1)
+                optim.zeroGrad();
+
             const stepStarted = performance.now();
             const lossValue = await tensorScope(() => {
-                optim.zeroGrad();
                 const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
-                const input = idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE);
-                const target = idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE);
-                syncDevice();
-                const [loss, forwardCpu, forwardGpu] = passMillis(() => crossEntropy(model.forward(input), target));
-                const [, backwardCpu, backwardGpu] = passMillis(() => loss.backward());
-                optim.step();
-                const value = loss.itemAsync();
-                const ms = (cpu: number, gpu: number) => `${cpu.toFixed(1)} ms cpu, ${gpu.toFixed(1)} ms gpu`;
-                return value.then((lossValue) => {
-                    console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
-                    return lossValue;
-                });
+                const logits = model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE));
+                const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE));
+                loss.backward();
+                return loss.itemAsync();
             });
             const stepTimeMs = performance.now() - stepStarted;
+            console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}`);
+
+            if (step % EFFECTIVE_STEP_SIZE == 0)
+                optim.step();
 
             if (MONITOR && shouldLogMetrics(step, steps, MONITOR_EVERY))
                 await logRow(step, lossValue, stepTimeMs);
