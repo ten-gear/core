@@ -79,6 +79,11 @@ const N_HEAD = 12;
 const N_LAYER = 12;
 const BLOCK_SIZE = 1024;
 const BATCH_SIZE = 4;
+// Micro-batches per optimizer step. Starts here and grows, in powers of two,
+// toward the critical batch B_noise = tr(Σ) / |G|², and never past ACCUM_MAX.
+const ACCUM_STEPS = 8;
+const ACCUM_MAX = 128;
+const NOISE_EMA = 0.95;
 const LEARNING_RATE = 6e-4;
 const WARMUP_STEPS = 100;
 const MIN_LEARNING_RATE = LEARNING_RATE / 10;
@@ -229,6 +234,12 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
         throw new Error(`CHECKPOINT_EVERY must be a positive integer, received ${CHECKPOINT_EVERY}`);
     if (MONITOR && (!Number.isInteger(MONITOR_EVERY) || MONITOR_EVERY < 1))
         throw new Error(`MONITOR_EVERY must be a positive integer, received ${MONITOR_EVERY}`);
+    if (!Number.isInteger(ACCUM_STEPS) || ACCUM_STEPS < 2)
+        throw new Error(`ACCUM_STEPS must be an integer of at least 2, received ${ACCUM_STEPS}`);
+    if (!Number.isInteger(ACCUM_MAX) || ACCUM_MAX < ACCUM_STEPS)
+        throw new Error(`ACCUM_MAX must be an integer of at least ${ACCUM_STEPS}, received ${ACCUM_MAX}`);
+    if (!(NOISE_EMA > 0 && NOISE_EMA < 1))
+        throw new Error(`NOISE_EMA must be between 0 and 1, received ${NOISE_EMA}`);
     await ensureTokens(dataset);
     if (MONITOR)
         await ensureHellaswag();
@@ -275,7 +286,7 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
     const metrics = MONITOR ? await MetricsLog.open(join(dataset.logs, "metrics.csv"), resumed) : null;
     model.train();
     const warmup = Math.min(WARMUP_STEPS, steps);
-    console.log(`${dataset.name}  GPT-2  vocab ${VOCAB}  block ${BLOCK_SIZE}  batch ${BATCH_SIZE}  steps ${steps}  lr ${LEARNING_RATE}  warmup ${warmup}  min lr ${MIN_LEARNING_RATE}`);
+    console.log(`${dataset.name}  GPT-2  vocab ${VOCAB}  block ${BLOCK_SIZE}  batch ${BATCH_SIZE}  accum ${ACCUM_STEPS}-${ACCUM_MAX}  steps ${steps}  lr ${LEARNING_RATE}  warmup ${warmup}  min lr ${MIN_LEARNING_RATE}`);
     const writeCheckpoint = (step: number) => saveCheckpoint({
         root: dataset.checkpoints,
         step,
@@ -344,27 +355,68 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
             await logRow(0, null, null);
         }
 
+        const b = BATCH_SIZE;
+        let accum = ACCUM_STEPS;
+        let micro = 0;
+        let emaG2 = 0;
+        let emaS = 0;
+        let emaInit = false;
+        let smallNorm2 = 0;
+
         const started = performance.now();
         for (let step = startStep; step <= steps; step++) {
             optim.lr = learningRateAt(step, steps);
             const stepStarted = performance.now();
-            const lossValue = await tensorScope(() => {
+            if (micro === 0)
                 optim.zeroGrad();
+
+            const lossValue = await tensorScope(() => {
                 const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
-                const input = idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE);
-                const target = idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE);
-                syncDevice();
-                const [loss, forwardCpu, forwardGpu] = passMillis(() => crossEntropy(model.forward(input), target));
-                const [, backwardCpu, backwardGpu] = passMillis(() => loss.backward());
-                optim.step();
-                const value = loss.itemAsync();
-                const ms = (cpu: number, gpu: number) => `${cpu.toFixed(1)} ms cpu, ${gpu.toFixed(1)} ms gpu`;
-                return value.then((lossValue) => {
-                    console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}  forward ${ms(forwardCpu, forwardGpu)}  backward ${ms(backwardCpu, backwardGpu)}`);
-                    return lossValue;
-                });
+                const logits = model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE));
+                const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE));
+                // Mean over the window, so the buffer is g_B rather than accum * g_B.
+                loss.div(accum).backward();
+                return loss.itemAsync();
             });
             const stepTimeMs = performance.now() - stepStarted;
+
+            micro++;
+            // Buffer holds g_b / accum. Undo the scale to recover |g_b|².
+            if (micro === 1) {
+                const smallNorm = await tensorL2(parameterTensors(model, "grad")) * accum;
+                smallNorm2 = smallNorm * smallNorm;
+            }
+
+            let accumNote = `accum ${accum}`;
+            if (micro === accum) {
+                const bigBatch = accum * b;
+                const bigNorm = await tensorL2(parameterTensors(model, "grad"));
+                const bigNorm2 = bigNorm * bigNorm;
+                // E[|g|²] = |G|² + tr(Σ) / batch. Solve the b-batch and B-batch norms.
+                const g2 = (bigBatch * bigNorm2 - b * smallNorm2) / (bigBatch - b);
+                const noise = (smallNorm2 - bigNorm2) / (1 / b - 1 / bigBatch);
+                if (Number.isFinite(g2) && Number.isFinite(noise)) {
+                    emaG2 = emaInit ? NOISE_EMA * emaG2 + (1 - NOISE_EMA) * g2 : g2;
+                    emaS = emaInit ? NOISE_EMA * emaS + (1 - NOISE_EMA) * noise : noise;
+                    emaInit = true;
+                }
+
+                optim.step();
+                micro = 0;
+
+                // Ratio of the smoothed values, not the mean of per-window ratios.
+                if (emaG2 > 0 && emaS > 0) {
+                    const bNoise = emaS / emaG2;
+                    const target = bNoise / b;
+                    const snapped = 2 ** Math.round(Math.log2(Math.max(target, 1)));
+                    const next = Math.min(ACCUM_MAX, Math.max(accum, snapped));
+                    if (next !== accum)
+                        accumNote = `accum ${accum} -> ${next}`;
+                    accum = next;
+                    accumNote += `  noise-batch ${bNoise.toFixed(1)}`;
+                }
+            }
+            console.log(`step ${step}  loss ${lossValue.toFixed(4)}  lr ${optim.lr.toExponential(2)}  ${accumNote}`);
 
             if (MONITOR && shouldLogMetrics(step, steps, MONITOR_EVERY))
                 await logRow(step, lossValue, stepTimeMs);
