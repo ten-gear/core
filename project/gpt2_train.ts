@@ -93,10 +93,7 @@ const MONITOR = true;
 const MONITOR_EVERY = 100;
 const VAL_BATCHES = 100; // 100 * 4096 = 409600 tokens
 const HELLASWAG_MONITOR_EXAMPLES = 256;
-
-let EFFECTIVE_STEP_SIZES_INDEX = 0;
 const EFFECTIVE_STEP_SIZES = [8, 16, 32, 64];
-let EFFECTIVE_STEP_SIZE = EFFECTIVE_STEP_SIZES[EFFECTIVE_STEP_SIZES_INDEX];
 
 const checkpointSpec = {
     model: {
@@ -348,13 +345,14 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
             await logRow(0, null, null);
         }
 
-        const interval = startStep / EFFECTIVE_STEP_SIZES.length;
+        const sizes = EFFECTIVE_STEP_SIZES;
+        const maxSize = sizes[sizes.length - 1];
+        const interval = Math.max(maxSize, Math.ceil(steps / sizes.length / maxSize) * maxSize);
+        const sizeAt = (s: number) => sizes[Math.min(sizes.length - 1, Math.floor((s - 1) / interval))];
+
         const started = performance.now();
         for (let step = startStep; step <= steps; step++) {
-            if (step > 0 && step % interval == 0){
-                EFFECTIVE_STEP_SIZES_INDEX += 1;
-                EFFECTIVE_STEP_SIZE = EFFECTIVE_STEP_SIZES[EFFECTIVE_STEP_SIZES_INDEX];
-            }
+            const EFFECTIVE_STEP_SIZE = sizeAt(step);
 
             optim.lr = learningRateAt(step, steps);
 
@@ -366,7 +364,7 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
                 const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
                 const logits = model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE));
                 const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE));
-                loss.backward();
+                loss.div(EFFECTIVE_STEP_SIZE).backward();
                 return loss.itemAsync();
             });
             const stepTimeMs = performance.now() - stepStarted;
