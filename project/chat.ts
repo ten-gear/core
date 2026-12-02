@@ -89,11 +89,13 @@ async function chat(): Promise<void> {
     const turns: Turn[] = [];
     const rl = createInterface({ input: stdin, output: stdout });
     const abort = new AbortController();
-    rl.on("SIGINT", () => {
+    const stop = () => {
         if (abort.signal.aborted)
             process.exit(130);
         abort.abort();
-    });
+    };
+    rl.on("SIGINT", stop);
+    process.on("SIGINT", stop);
     try {
         while (true) {
             const line = await rl.question("> ", { signal: abort.signal }).catch(() => undefined);
@@ -105,13 +107,16 @@ async function chat(): Promise<void> {
                 console.log("context is full");
                 return;
             }
+            if (stdin.isTTY)
+                stdin.setRawMode(false);
             const reply: number[] = [];
             while (ids.length < limit) {
+                const next = await nextToken(model, ids, TEMPERATURE);
+                await new Promise(resolve => setImmediate(resolve));
                 if (abort.signal.aborted) {
                     stdout.write("\n");
                     return;
                 }
-                const next = await nextToken(model, ids, TEMPERATURE);
                 if (next === EOT) break;
                 ids.push(next);
                 reply.push(next);
@@ -126,6 +131,7 @@ async function chat(): Promise<void> {
         }
     }
     finally {
+        process.off("SIGINT", stop);
         rl.close();
     }
 }
