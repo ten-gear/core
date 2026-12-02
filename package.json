@@ -35,6 +35,7 @@
     "train:tinystories": "tsx project/train_tinystories.ts",
     "train:fineweb-edu": "tsx project/train_fineweb_edu.ts",
     "train:smol-smoltalk": "tsx project/train_smol_smoltalk.ts",
+    "chat": "tsx project/chat.ts",
     "preview": "vite preview",
     "test": "vitest"
   },

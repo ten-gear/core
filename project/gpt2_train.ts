@@ -8,7 +8,7 @@ import { TensorData, writeStorage } from "../src/tensor_data.js";
 import { getBackend, getBackendKind, initBackend } from "../src/backend/index.js";
 import { AdamW } from "../src/optim.js";
 import * as layers from "../src/layers.js";
-import { loadLatestCheckpoint, loadModelWeights, saveCheckpoint } from "./checkpoint.js";
+import { loadLatestCheckpoint, loadModelWeights, saveCheckpoint, type CheckpointModelConfig } from "./checkpoint.js";
 import { hellaswagAccuracy } from "./hellaswag_eval.js";
 import { hellaswagIsEncoded, loadHellaSwagExamples } from "./hellaswag_data.js";
 import { MetricsLog, peakMemoryMb, shouldLogMetrics, tensorL2, type MetricRow } from "./metrics.js";
@@ -98,7 +98,7 @@ const EPS = 1e-8;
 const WEIGHT_DECAY = 0.01;
 const SAVE_CHECKPOINTS = true;
 const RESUME_CHECKPOINT = false;
-const RESUME_CHECKPOINT_ONLY_WEIGHTS = false;
+const RESUME_CHECKPOINT_ONLY_WEIGHTS = true;
 const CHECKPOINT_EVERY = 10000;
 const MONITOR = true;
 const MONITOR_EVERY = 10000;
@@ -106,14 +106,20 @@ const VAL_BATCHES = 100; // 100 * 4096 = 409600 tokens
 const HELLASWAG_MONITOR_EXAMPLES = 512;
 const EFFECTIVE_STEP_SIZES = [8];
 
+export function createGpt2(): GPT2 {
+    return new GPT2(VOCAB, N_EMBD, N_HEAD, N_LAYER, BLOCK_SIZE);
+}
+
+export const gpt2ModelConfig: CheckpointModelConfig = {
+    vocab: VOCAB,
+    nEmbd: N_EMBD,
+    nHead: N_HEAD,
+    nLayer: N_LAYER,
+    maxSeq: BLOCK_SIZE,
+};
+
 const checkpointSpec = {
-    model: {
-        vocab: VOCAB,
-        nEmbd: N_EMBD,
-        nHead: N_HEAD,
-        nLayer: N_LAYER,
-        maxSeq: BLOCK_SIZE,
-    },
+    model: gpt2ModelConfig,
     hyperparameters: {
         learningRate: LEARNING_RATE,
         warmupSteps: WARMUP_STEPS,
