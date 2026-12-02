@@ -40,22 +40,20 @@ function releaseTensorScope(scope: TensorScope): void {
 export function tensorScope<T>(callback: () => T): T {
     const scope: TensorScope = { data: [] };
     tensorScopes.push(scope);
-    let result: T;
-    try {
-        result = callback();
-    }
-    catch (error) {
+    const finish = () => {
         tensorScopes.pop();
         releaseTensorScope(scope);
+    };
+    try {
+        const result = callback();
+        if (result instanceof Promise)
+            return result.finally(finish) as T;
+        finish();
+        return result;
+    } catch (error) {
+        finish();
         throw error;
     }
-
-    tensorScopes.pop();
-    if (result instanceof Promise)
-        return result.finally(() => releaseTensorScope(scope)) as T;
-
-    releaseTensorScope(scope);
-    return result;
 }
 
 var _tensorCount = 0;
