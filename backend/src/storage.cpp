@@ -2,9 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <new>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -24,25 +25,24 @@ void check_cuda(cudaError_t err, const char* what) {
 }
 #endif
 
+// Round to 512B, then to 4 steps per power of two (<= 25% waste).
+size_t round_bytes(size_t bytes) {
+    if (bytes <= 512) return 512;
+    size_t p = 1;
+    while ((p << 1) <= bytes) p <<= 1;          // highest power of two <= bytes
+    size_t step = std::max<size_t>(p / 4, 512);
+    return (bytes + step - 1) / step * step;
+}
+
 struct BlockPool {
     bool alive = true;
 #if TSGRAD_HAS_CUDA
-    std::unordered_map<size_t, std::vector<float*>> device;
+    std::map<size_t, std::vector<float*>> device;   // capacity -> free blocks
 #else
-    std::unordered_map<size_t, std::vector<std::vector<float>>> host;
+    std::map<size_t, std::vector<std::vector<float>>> host;
 #endif
 
-    ~BlockPool() {
-        alive = false;
-#if TSGRAD_HAS_CUDA
-        for (auto& entry : device) {
-            for (float* ptr : entry.second) {
-                if (ptr != nullptr) cudaFree(ptr);
-            }
-        }
-        device.clear();
-#endif
-    }
+    ~BlockPool();
 };
 
 BlockPool& pool() {
@@ -50,14 +50,40 @@ BlockPool& pool() {
     return instance;
 }
 
+void flush_cache() {
+    BlockPool& blocks = pool();
 #if TSGRAD_HAS_CUDA
-float* take_device(size_t bytes) {
+    for (auto& entry : blocks.device) {
+        for (float* ptr : entry.second) {
+            if (ptr != nullptr) cudaFree(ptr);
+        }
+    }
+    blocks.device.clear();
+#else
+    blocks.host.clear();
+#endif
+}
+
+BlockPool::~BlockPool() {
+    alive = false;
+    flush_cache();
+}
+
+// Smallest cached block that can hold `capacity` bytes. `capacity` comes in
+// as the request and goes out as the block's real size. A block more than
+// twice the request stays cached for a larger tensor.
+#if TSGRAD_HAS_CUDA
+float* take_device(size_t& capacity) {
     BlockPool& blocks = pool();
     if (!blocks.alive) return nullptr;
-    auto found = blocks.device.find(bytes);
-    if (found == blocks.device.end() || found->second.empty()) return nullptr;
-    float* ptr = found->second.back();
-    found->second.pop_back();
+    auto it = blocks.device.lower_bound(capacity);
+    while (it != blocks.device.end() && it->second.empty()) ++it;
+    if (it == blocks.device.end() || it->first > capacity * 2) return nullptr;
+    const size_t found = it->first;
+    float* ptr = it->second.back();
+    it->second.pop_back();
+    if (it->second.empty()) blocks.device.erase(it);
+    capacity = found;
     return ptr;
 }
 
@@ -82,22 +108,25 @@ void write_device(float* device, size_t numel, float fill) {
     }
 }
 #else
-std::vector<float> take_host(size_t numel) {
+std::vector<float> take_host(size_t& capacity) {
     BlockPool& blocks = pool();
     if (!blocks.alive) return {};
-    auto found = blocks.host.find(numel);
-    if (found == blocks.host.end() || found->second.empty()) return {};
-    std::vector<float> values = std::move(found->second.back());
-    found->second.pop_back();
+    auto it = blocks.host.lower_bound(capacity);
+    while (it != blocks.host.end() && it->second.empty()) ++it;
+    if (it == blocks.host.end() || it->first > capacity * 2) return {};
+    const size_t found = it->first;
+    std::vector<float> values = std::move(it->second.back());
+    it->second.pop_back();
+    if (it->second.empty()) blocks.host.erase(it);
+    capacity = found;
     return values;
 }
 
-void give_host(std::vector<float>&& values) {
-    if (values.empty()) return;
+void give_host(std::vector<float>&& values, size_t capacity) {
+    if (capacity == 0) return;
     BlockPool& blocks = pool();
     if (!blocks.alive) return;
-    const size_t numel = values.size();
-    blocks.host[numel].push_back(std::move(values));
+    blocks.host[capacity].push_back(std::move(values));
 }
 #endif
 
@@ -112,10 +141,19 @@ Storage::Storage(size_t numel, bool initialize, float fill)
 #if TSGRAD_HAS_CUDA
     if (numel_ == 0) return;
 
-    const size_t bytes = numel_ * sizeof(float);
-    device_ = take_device(bytes);
+    const size_t want = round_bytes(numel_ * sizeof(float));
+    capacity_ = want;
+    device_ = take_device(capacity_);               // may bump capacity_ to a larger block
     if (device_ == nullptr) {
-        check_cuda(cudaMalloc(&device_, bytes), "cudaMalloc");
+        capacity_ = want;
+        cudaError_t err = cudaMalloc(&device_, capacity_);
+        if (err == cudaErrorMemoryAllocation) {     // OOM: drop cache and retry
+            cudaGetLastError();                     // clear sticky error
+            cuda::Context::get().synchronize();
+            flush_cache();
+            err = cudaMalloc(&device_, capacity_);
+        }
+        check_cuda(err, "cudaMalloc");
     }
     if (initialize) {
         try {
@@ -129,8 +167,22 @@ Storage::Storage(size_t numel, bool initialize, float fill)
 #else
     if (numel_ == 0) return;
 
-    host_ = take_host(numel_);
-    if (host_.size() != numel_) host_.assign(numel_, 0.0F);
+    const size_t want = round_bytes(numel_ * sizeof(float));
+    capacity_ = want;
+    host_ = take_host(capacity_);
+    // size() stays the logical length so fill and copies ignore the spare capacity.
+    if (host_.capacity() < capacity_ / sizeof(float)) {
+        host_ = {};
+        capacity_ = want;
+        const size_t floats = want / sizeof(float);
+        try {
+            host_.reserve(floats);
+        } catch (const std::bad_alloc&) {
+            flush_cache();
+            host_.reserve(floats);
+        }
+    }
+    host_.resize(numel_);
     if (initialize) std::fill(host_.begin(), host_.end(), fill);
 #endif
 }
@@ -140,9 +192,9 @@ Storage::~Storage() {
     if (device_ == nullptr) return;
     float* ptr = device_;
     device_ = nullptr;
-    give_device(ptr, numel_ * sizeof(float));
+    give_device(ptr, capacity_);
 #else
-    if (!host_.empty()) give_host(std::move(host_));
+    if (capacity_ != 0) give_host(std::move(host_), capacity_);
 #endif
 }
 
