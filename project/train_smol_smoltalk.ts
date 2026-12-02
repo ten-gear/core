@@ -20,6 +20,7 @@ if (isDirectRun("train_smol_smoltalk")) {
             prepare: prepareSmolSmoltalk,
             tokenPath,
             supervised: true,
+            initCheckpoints: join(checkpointDirectory, "fineweb-edu"),
         });
     }
     finally {

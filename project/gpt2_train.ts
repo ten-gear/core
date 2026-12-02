@@ -8,7 +8,7 @@ import { TensorData, writeStorage } from "../src/tensor_data.js";
 import { getBackend, getBackendKind, initBackend } from "../src/backend/index.js";
 import { AdamW } from "../src/optim.js";
 import * as layers from "../src/layers.js";
-import { loadLatestCheckpoint, saveCheckpoint } from "./checkpoint.js";
+import { loadLatestCheckpoint, loadModelWeights, saveCheckpoint } from "./checkpoint.js";
 import { hellaswagAccuracy } from "./hellaswag_eval.js";
 import { hellaswagIsEncoded, loadHellaSwagExamples } from "./hellaswag_data.js";
 import { MetricsLog, peakMemoryMb, shouldLogMetrics, tensorL2, type MetricRow } from "./metrics.js";
@@ -89,21 +89,22 @@ const N_HEAD = 12;
 const N_LAYER = 12;
 const BLOCK_SIZE = 1024;
 const BATCH_SIZE = 4;
-const LEARNING_RATE = 6e-4;
-const WARMUP_STEPS = 100;
+const LEARNING_RATE = 6e-5;
+const WARMUP_STEPS = 4000;
 const MIN_LEARNING_RATE = LEARNING_RATE / 10;
 const BETA1 = 0.9;
 const BETA2 = 0.95;
 const EPS = 1e-8;
-const WEIGHT_DECAY = 0.1;
+const WEIGHT_DECAY = 0.01;
 const SAVE_CHECKPOINTS = true;
 const RESUME_CHECKPOINT = false;
-const CHECKPOINT_EVERY = 100;
+const RESUME_CHECKPOINT_ONLY_WEIGHTS = false;
+const CHECKPOINT_EVERY = 10000;
 const MONITOR = true;
-const MONITOR_EVERY = 100;
+const MONITOR_EVERY = 10000;
 const VAL_BATCHES = 100; // 100 * 4096 = 409600 tokens
-const HELLASWAG_MONITOR_EXAMPLES = 256;
-const EFFECTIVE_STEP_SIZES = [8, 16, 32, 64];
+const HELLASWAG_MONITOR_EXAMPLES = 512;
+const EFFECTIVE_STEP_SIZES = [8];
 
 const checkpointSpec = {
     model: {
@@ -133,7 +134,13 @@ export type Gpt2Dataset = {
     prepare: () => Promise<void>;
     tokenPath: (split: TokenSplit) => string;
     supervised?: boolean;
+    initCheckpoints?: string;
 };
+
+export function assertResumeSelection(resumeCheckpoint: boolean, resumeWeightsOnly: boolean): void {
+    if (resumeCheckpoint && resumeWeightsOnly)
+        throw new Error("RESUME_CHECKPOINT and RESUME_CHECKPOINT_ONLY_WEIGHTS cannot both be true");
+}
 
 export function learningRateAt(step: number, steps: number): number {
     if (!Number.isInteger(step) || step < 0)
@@ -156,7 +163,7 @@ export function learningRateAt(step: number, steps: number): number {
 
 function readSteps(): number {
     const raw = process.argv[2];
-    if (raw === undefined) return 2000000;
+    if (raw === undefined) return 200000;
     const steps = Number(raw);
     if (!Number.isInteger(steps) || steps < 1)
         throw new Error(`steps must be a positive integer, received ${raw}`);
@@ -278,6 +285,9 @@ function parameterTensors(model: GPT2, field: "value" | "grad"): Tensor[] {
 export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
     const steps = readSteps();
     const seed = Math.random();
+    assertResumeSelection(RESUME_CHECKPOINT, RESUME_CHECKPOINT_ONLY_WEIGHTS);
+    if (RESUME_CHECKPOINT_ONLY_WEIGHTS && dataset.initCheckpoints === undefined)
+        throw new Error("RESUME_CHECKPOINT_ONLY_WEIGHTS requires initCheckpoints");
     if (SAVE_CHECKPOINTS && (!Number.isInteger(CHECKPOINT_EVERY) || CHECKPOINT_EVERY < 1))
         throw new Error(`CHECKPOINT_EVERY must be a positive integer, received ${CHECKPOINT_EVERY}`);
     if (MONITOR && (!Number.isInteger(MONITOR_EVERY) || MONITOR_EVERY < 1))
@@ -325,6 +335,15 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
             resumed = true;
             console.log(`resumed from step ${loaded.step}`);
         }
+    }
+    else if (RESUME_CHECKPOINT_ONLY_WEIGHTS) {
+        const source = dataset.initCheckpoints;
+        if (source === undefined)
+            throw new Error("RESUME_CHECKPOINT_ONLY_WEIGHTS requires initCheckpoints");
+        const loaded = await loadModelWeights(source, model, checkpointSpec.model);
+        if (loaded === null)
+            throw new Error(`no checkpoint in ${source}`);
+        console.log(`loaded weights from ${source} step ${loaded.step}`);
     }
     if (startStep > steps) {
         console.log(`checkpoint step ${startStep - 1} is already at the ${steps} step target`);

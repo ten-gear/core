@@ -121,6 +121,36 @@ export async function loadLatestCheckpoint(
     optim: AdamW,
     expected: { model: CheckpointModelConfig; hyperparameters: CheckpointHyperparameters },
 ): Promise<{ step: number; rngState: number } | null> {
+    const opened = await openLatest(root);
+    if (opened === null)
+        return null;
+    assertSameNumbers("model", expected.model, opened.state.model);
+    assertSameNumbers("hyperparameters", expected.hyperparameters, opened.state.hyperparameters);
+    const named = parameterMap(model, opened.state);
+    await loadModelFile(join(opened.directory, "model.bin"), opened.state.parameters, named);
+    await loadOptimizerFile(join(opened.directory, "optimizer.bin"), opened.state.parameters, named, optim);
+    return {
+        step: opened.state.step,
+        rngState: decodeRngState(await readFile(join(opened.directory, "rng-state.bin"))),
+    };
+}
+
+// Copies model.bin onto the parameters. Adam moments, the step counter, and the saved hyperparameters stay unused.
+export async function loadModelWeights(
+    root: string,
+    model: Module,
+    expectedModel: CheckpointModelConfig,
+): Promise<{ step: number } | null> {
+    const opened = await openLatest(root);
+    if (opened === null)
+        return null;
+    assertSameNumbers("model", expectedModel, opened.state.model);
+    const named = parameterMap(model, opened.state);
+    await loadModelFile(join(opened.directory, "model.bin"), opened.state.parameters, named);
+    return { step: opened.state.step };
+}
+
+async function openLatest(root: string): Promise<{ directory: string; state: TrainingState } | null> {
     const latestPath = join(root, "latest");
     if (!existsSync(latestPath))
         return null;
@@ -135,9 +165,10 @@ export async function loadLatestCheckpoint(
     const state = parseTrainingState(JSON.parse(await readFile(join(directory, "training-state.json"), "utf8")));
     if (`step-${state.step}` !== name)
         throw new Error(`checkpoint directory ${name} does not match step ${state.step}`);
-    assertSameNumbers("model", expected.model, state.model);
-    assertSameNumbers("hyperparameters", expected.hyperparameters, state.hyperparameters);
+    return { directory, state };
+}
 
+function parameterMap(model: Module, state: TrainingState): Map<string, Parameter> {
     const named = new Map(model.namedParameters());
     if (named.size !== state.parameters.length)
         throw new Error(`checkpoint has ${state.parameters.length} parameters, model has ${named.size}`);
@@ -149,10 +180,7 @@ export async function loadLatestCheckpoint(
         if (!state.parameters.some(record => record.name === parameterName))
             throw new Error(`model parameter ${parameterName} is missing from the checkpoint`);
     }
-
-    await loadModelFile(join(directory, "model.bin"), state.parameters, named);
-    await loadOptimizerFile(join(directory, "optimizer.bin"), state.parameters, named, optim);
-    return { step: state.step, rngState: decodeRngState(await readFile(join(directory, "rng-state.bin"))) };
+    return named;
 }
 
 function collectParameters(model: Module, optim: AdamW): SavedParameter[] {
