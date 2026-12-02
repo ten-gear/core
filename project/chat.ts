@@ -11,6 +11,7 @@ import { createGpt2, gpt2ModelConfig, type GPT2 } from "./gpt2_train.js";
 import { encodeTurns } from "./prepare_documents.js";
 
 const WEIGHTS = fileURLToPath(new URL("./checkpoints/smol-smoltalk/", import.meta.url));
+const TEMPERATURE = 1;
 
 type Turn = { role: string; content: string };
 
@@ -26,7 +27,42 @@ function promptIds(encoder: ReturnType<typeof createGpt2Encoder>, turns: Turn[])
     return ids;
 }
 
-async function nextToken(model: GPT2, ids: number[]): Promise<number> {
+function pickToken(logits: Float32Array, start: number, vocab: number, temperature: number): number {
+    if (!(temperature > 0)) {
+        let best = 0;
+        let bestValue = -Infinity;
+        for (let i = 0; i < vocab; i++) {
+            const value = logits[start + i]!;
+            if (value > bestValue) {
+                bestValue = value;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    let max = -Infinity;
+    for (let i = 0; i < vocab; i++)
+        max = Math.max(max, logits[start + i]! / temperature);
+
+    const weights = new Float32Array(vocab);
+    let sum = 0;
+    for (let i = 0; i < vocab; i++) {
+        const weight = Math.exp(logits[start + i]! / temperature - max);
+        weights[i] = weight;
+        sum += weight;
+    }
+
+    let draw = Math.random() * sum;
+    for (let i = 0; i < vocab; i++) {
+        draw -= weights[i]!;
+        if (draw <= 0)
+            return i;
+    }
+    return vocab - 1;
+}
+
+async function nextToken(model: GPT2, ids: number[], temperature: number): Promise<number> {
     return tensorScope(() => {
         const values = Float32Array.from(ids);
         const data = TensorData.empty([1, ids.length]);
@@ -35,19 +71,7 @@ async function nextToken(model: GPT2, ids: number[]): Promise<number> {
         const [, time, vocab] = logits.shape();
         if (time !== ids.length)
             throw new Error(`logits cover ${time} positions, expected ${ids.length}`);
-        return logits.toFloat32().then(flat => {
-            const start = (time - 1) * vocab;
-            let best = 0;
-            let bestValue = -Infinity;
-            for (let i = 0; i < vocab; i++) {
-                const value = flat[start + i]!;
-                if (value > bestValue) {
-                    bestValue = value;
-                    best = i;
-                }
-            }
-            return best;
-        });
+        return logits.toFloat32().then(flat => pickToken(flat, (time - 1) * vocab, vocab, temperature));
     });
 }
 
@@ -77,7 +101,7 @@ async function chat(): Promise<void> {
             }
             const reply: number[] = [];
             while (ids.length < limit) {
-                const next = await nextToken(model, ids);
+                const next = await nextToken(model, ids, TEMPERATURE);
                 if (next === EOT) break;
                 ids.push(next);
                 reply.push(next);
