@@ -88,9 +88,15 @@ async function chat(): Promise<void> {
     const limit = gpt2ModelConfig.maxSeq;
     const turns: Turn[] = [];
     const rl = createInterface({ input: stdin, output: stdout });
+    const abort = new AbortController();
+    rl.on("SIGINT", () => {
+        if (abort.signal.aborted)
+            process.exit(130);
+        abort.abort();
+    });
     try {
         while (true) {
-            const line = await rl.question("> ").catch(() => undefined);
+            const line = await rl.question("> ", { signal: abort.signal }).catch(() => undefined);
             if (line === undefined) return;
             if (line.length === 0) continue;
             turns.push({ role: "user", content: line });
@@ -101,6 +107,10 @@ async function chat(): Promise<void> {
             }
             const reply: number[] = [];
             while (ids.length < limit) {
+                if (abort.signal.aborted) {
+                    stdout.write("\n");
+                    return;
+                }
                 const next = await nextToken(model, ids, TEMPERATURE);
                 if (next === EOT) break;
                 ids.push(next);
