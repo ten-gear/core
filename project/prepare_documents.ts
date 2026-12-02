@@ -1,8 +1,12 @@
-import { readParquetRows, type DocumentFormat } from "./gpt2_token_io.js";
+import { Tiktoken } from "js-tiktoken/lite";
+import { EOT, readParquetRows, SEPARATOR, type DocumentFormat, type SupervisedDocument } from "./gpt2_token_io.js";
+
+const ALLOWED_SPECIAL = [SEPARATOR];
 
 export function documentsFor(format: DocumentFormat, path: string): AsyncIterable<string> {
     if (format === "fineweb-text") return finewebDocuments(path);
-    if (format === "chat-messages") return conversationDocuments(path);
+    if (format === "chat-messages")
+        throw new Error("chat-messages are encoded with supervisedConversations");
     throw new Error(`unknown document format ${format}`);
 }
 
@@ -25,12 +29,13 @@ function describe(value: unknown): string {
     return typeof value;
 }
 
-// One conversation becomes role/content turns. Encoding appends <|endoftext|> after each document.
-function renderConversation(messages: unknown, path: string): string | undefined {
-    if (messages === null || messages === undefined) return undefined;
+type ChatMessage = { role: string; content: string };
+
+function chatMessages(messages: unknown, path: string): ChatMessage[] {
+    if (messages === null || messages === undefined) return [];
     if (!Array.isArray(messages))
         throw new Error(`${path} messages is ${describe(messages)}, expected a list of {role, content}`);
-    const turns: string[] = [];
+    const kept: ChatMessage[] = [];
     for (let i = 0; i < messages.length; i++) {
         const message: unknown = messages[i];
         if (typeof message !== "object" || message === null)
@@ -41,15 +46,42 @@ function renderConversation(messages: unknown, path: string): string | undefined
         if (typeof role !== "string" || typeof content !== "string")
             throw new Error(`${path} message ${i} is ${describe(message)}, expected {role, content}`);
         if (role.length === 0 && content.length === 0) continue;
-        turns.push(`${role}\n${content}`);
+        kept.push({ role, content });
     }
-    if (turns.length === 0) return undefined;
-    return turns.join("\n");
+    return kept;
 }
 
-async function* conversationDocuments(path: string): AsyncGenerator<string> {
+function appendSegment(encoder: Tiktoken, text: string, supervised: boolean, ids: number[], flags: number[]): void {
+    if (text.length === 0) return;
+    const encoded = encoder.encode(text, ALLOWED_SPECIAL);
+    const flag = supervised ? 1 : 0;
+    for (let i = 0; i < encoded.length; i++) {
+        ids.push(encoded[i]!);
+        flags.push(flag);
+    }
+}
+
+// Each role header, the newline between turns, and non-assistant content are unsupervised.
+// Assistant content is supervised. The final <|endoftext|> is supervised only after an assistant turn.
+export function encodeConversation(encoder: Tiktoken, messages: unknown, path = "conversation"): SupervisedDocument | undefined {
+    const kept = chatMessages(messages, path);
+    if (kept.length === 0) return undefined;
+    const ids: number[] = [];
+    const flags: number[] = [];
+    for (let i = 0; i < kept.length; i++) {
+        if (i > 0) appendSegment(encoder, "\n", false, ids, flags);
+        const message = kept[i]!;
+        appendSegment(encoder, `${message.role}\n`, false, ids, flags);
+        appendSegment(encoder, message.content, message.role === "assistant", ids, flags);
+    }
+    ids.push(EOT);
+    flags.push(kept[kept.length - 1]!.role === "assistant" ? 1 : 0);
+    return { ids, supervision: Uint8Array.from(flags) };
+}
+
+export async function* supervisedConversations(path: string, encoder: Tiktoken): AsyncGenerator<SupervisedDocument> {
     for await (const row of readParquetRows(path, ["messages"])) {
-        const text = renderConversation(row.messages, path);
-        if (text !== undefined) yield text;
+        const document = encodeConversation(encoder, row.messages, path);
+        if (document !== undefined) yield document;
     }
 }

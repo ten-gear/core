@@ -13,7 +13,7 @@ import { hellaswagAccuracy } from "./hellaswag_eval.js";
 import { hellaswagIsEncoded, loadHellaSwagExamples } from "./hellaswag_data.js";
 import { MetricsLog, peakMemoryMb, shouldLogMetrics, tensorL2, type MetricRow } from "./metrics.js";
 import { prepareHellaSwag } from "./prepare_hellaswag.js";
-import { fixedBatch, loadTokenFile, Random, sampleBatch, type TokenSplit, copyTokenWindow } from "./tinystories_data.js";
+import { fixedBatch, hasSupervisedTarget, loadSupervision, loadTokenFile, Random, sampleBatch, supervisionPath, type TokenSplit, copyTokenWindow } from "./tinystories_data.js";
 
 const WEIGHT_STD = 0.02;
 
@@ -67,10 +67,20 @@ export class GPT2 extends Model {
     }
 }
 
-export function crossEntropy(logits: Tensor, targets: Tensor): Tensor {
+export function crossEntropy(logits: Tensor, targets: Tensor, lossMask?: Float32Array): Tensor {
     const [batch, time] = targets.shape();
     const nll = logsoftmax(logits, -1).gather(targets.view(batch, time, 1), 2).neg();
-    return nll.sum(0).sum(1).sum(2).div(batch * time);
+    if (lossMask === undefined)
+        return nll.sum(0).sum(1).sum(2).div(batch * time);
+    if (lossMask.length !== batch * time)
+        throw new Error(`loss mask has ${lossMask.length} values, expected ${batch * time}`);
+    let supervised = 0;
+    for (let i = 0; i < lossMask.length; i++)
+        supervised += lossMask[i]!;
+    if (supervised < 1)
+        throw new Error("masked cross-entropy has no supervised positions");
+    const mask = idsToTensor(lossMask, batch, time).view(batch, time, 1);
+    return nll.mul(mask).sum(0).sum(1).sum(2).div(supervised);
 }
 
 const VOCAB = 50304;
@@ -122,6 +132,7 @@ export type Gpt2Dataset = {
     logs: string;
     prepare: () => Promise<void>;
     tokenPath: (split: TokenSplit) => string;
+    supervised?: boolean;
 };
 
 export function learningRateAt(step: number, steps: number): number {
@@ -174,7 +185,11 @@ function idsToTensor(values: Float32Array, batch: number, time: number): Tensor 
 }
 
 async function ensureTokens(dataset: Gpt2Dataset): Promise<void> {
-    if (existsSync(dataset.tokenPath("train")) && existsSync(dataset.tokenPath("valid"))) return;
+    const train = dataset.tokenPath("train");
+    const valid = dataset.tokenPath("valid");
+    const masksReady = !dataset.supervised
+        || (existsSync(supervisionPath(train)) && existsSync(supervisionPath(valid)));
+    if (existsSync(train) && existsSync(valid) && masksReady) return;
     console.log(`${dataset.name} token files are missing. Downloading and encoding them.`);
     await dataset.prepare();
 }
@@ -185,28 +200,65 @@ async function ensureHellaswag(): Promise<void> {
     await prepareHellaSwag();
 }
 
-async function windowLoss(model: GPT2, tokens: Uint16Array): Promise<number> {
-    const span = BATCH_SIZE * BLOCK_SIZE;
-    const available = Math.floor((tokens.length - 1) / span);
-    const count = Math.min(VAL_BATCHES, available);
-    if (count < 1)
-        throw new Error(`validation file needs at least ${span + 1} tokens, found ${tokens.length}`);
+async function windowLoss(model: GPT2, tokens: Uint16Array, supervision?: Uint8Array): Promise<number> {
+    if (supervision !== undefined && supervision.length !== tokens.length)
+        throw new Error(`validation mask has ${supervision.length} bytes, expected ${tokens.length} tokens`);
+    if (supervision === undefined) {
+        const span = BATCH_SIZE * BLOCK_SIZE;
+        const available = Math.floor((tokens.length - 1) / span);
+        const count = Math.min(VAL_BATCHES, available);
+        if (count < 1)
+            throw new Error(`validation file needs at least ${span + 1} tokens, found ${tokens.length}`);
+        let total = 0;
+        for (let batch = 0; batch < count; batch++) {
+            const start = batch * span;
+            total += await tensorScope(() => {
+                const input = new Float32Array(span);
+                const target = new Float32Array(span);
+                for (let row = 0; row < BATCH_SIZE; row++)
+                    copyTokenWindow(tokens, start + row * BLOCK_SIZE, BLOCK_SIZE, input, target, row);
+                const loss = crossEntropy(
+                    model.forward(idsToTensor(input, BATCH_SIZE, BLOCK_SIZE)),
+                    idsToTensor(target, BATCH_SIZE, BLOCK_SIZE),
+                );
+                return loss.itemAsync();
+            });
+        }
+        return total / count;
+    }
+
+    const starts: number[] = [];
+    const limit = VAL_BATCHES * BATCH_SIZE;
+    const maxStart = tokens.length - BLOCK_SIZE - 1;
+    if (maxStart < 0)
+        throw new Error(`validation file needs at least ${BLOCK_SIZE + 1} tokens, found ${tokens.length}`);
+    for (let start = 0; start <= maxStart && starts.length < limit; start += BLOCK_SIZE) {
+        if (hasSupervisedTarget(supervision, start, BLOCK_SIZE))
+            starts.push(start);
+    }
+    if (starts.length < 1)
+        throw new Error(`validation file has no supervised window in ${tokens.length} tokens`);
     let total = 0;
-    for (let batch = 0; batch < count; batch++) {
-        const start = batch * span;
+    let batches = 0;
+    for (let offset = 0; offset < starts.length; offset += BATCH_SIZE) {
+        const rows = starts.slice(offset, offset + BATCH_SIZE);
+        const batchSize = rows.length;
         total += await tensorScope(() => {
-            const input = new Float32Array(span);
-            const target = new Float32Array(span);
-            for (let row = 0; row < BATCH_SIZE; row++)
-                copyTokenWindow(tokens, start + row * BLOCK_SIZE, BLOCK_SIZE, input, target, row);
+            const input = new Float32Array(batchSize * BLOCK_SIZE);
+            const target = new Float32Array(batchSize * BLOCK_SIZE);
+            const lossMask = new Float32Array(batchSize * BLOCK_SIZE);
+            for (let row = 0; row < batchSize; row++)
+                copyTokenWindow(tokens, rows[row]!, BLOCK_SIZE, input, target, row, supervision, lossMask);
             const loss = crossEntropy(
-                model.forward(idsToTensor(input, BATCH_SIZE, BLOCK_SIZE)),
-                idsToTensor(target, BATCH_SIZE, BLOCK_SIZE),
+                model.forward(idsToTensor(input, batchSize, BLOCK_SIZE)),
+                idsToTensor(target, batchSize, BLOCK_SIZE),
+                lossMask,
             );
             return loss.itemAsync();
         });
+        batches++;
     }
-    return total / count;
+    return total / batches;
 }
 
 function parameterTensors(model: GPT2, field: "value" | "grad"): Tensor[] {
@@ -237,8 +289,16 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
     console.log(`backend ${getBackendKind()}`);
     console.log(`checkpoints ${dataset.checkpoints}`);
 
-    const trainTokens = await loadTokenFile(dataset.tokenPath("train"));
-    const validTokens = await loadTokenFile(dataset.tokenPath("valid"));
+    const trainPath = dataset.tokenPath("train");
+    const validPath = dataset.tokenPath("valid");
+    const trainTokens = await loadTokenFile(trainPath);
+    const validTokens = await loadTokenFile(validPath);
+    const trainMask = await loadSupervision(supervisionPath(trainPath), trainTokens.length);
+    const validMask = await loadSupervision(supervisionPath(validPath), validTokens.length);
+    if ((trainMask === undefined) !== (validMask === undefined))
+        throw new Error(`${dataset.name} supervision masks must exist for both splits`);
+    if (dataset.supervised && trainMask === undefined)
+        throw new Error(`${dataset.name} supervision masks are missing`);
     console.log(`train tokens ${trainTokens.length.toLocaleString()}  valid tokens ${validTokens.length.toLocaleString()}`);
 
     const model = new GPT2(VOCAB, N_EMBD, N_HEAD, N_LAYER, BLOCK_SIZE);
@@ -295,10 +355,11 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
             model.train();
             loss = await tensorScope(() => {
                 optim.zeroGrad();
-                const batch = fixedBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE);
+                const batch = fixedBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, trainMask);
                 const probe = crossEntropy(
                     model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE)),
                     idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE),
+                    batch.lossMask,
                 );
                 probe.backward();
                 return probe.itemAsync();
@@ -311,7 +372,7 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
         if (step === 0)
             optim.zeroGrad();
         model.eval();
-        const valLoss = await tensorScope(() => windowLoss(model, validTokens));
+        const valLoss = await tensorScope(() => windowLoss(model, validTokens, validMask));
         const accuracy = await hellaswagAccuracy(model, hellaswagSample, BLOCK_SIZE);
         model.train();
         const stepTokens = BATCH_SIZE * BLOCK_SIZE;
@@ -361,9 +422,9 @@ export async function trainGpt2(dataset: Gpt2Dataset): Promise<void> {
 
             const stepStarted = performance.now();
             const lossValue = await tensorScope(() => {
-                const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng);
+                const batch = sampleBatch(trainTokens, BATCH_SIZE, BLOCK_SIZE, rng, trainMask);
                 const logits = model.forward(idsToTensor(batch.input, BATCH_SIZE, BLOCK_SIZE));
-                const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE));
+                const loss = crossEntropy(logits, idsToTensor(batch.target, BATCH_SIZE, BLOCK_SIZE), batch.lossMask);
                 loss.div(EFFECTIVE_STEP_SIZE).backward();
                 return loss.itemAsync();
             });

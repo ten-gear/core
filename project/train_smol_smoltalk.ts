@@ -19,6 +19,7 @@ if (isDirectRun("train_smol_smoltalk")) {
             logs: join(logDirectory, "smol-smoltalk"),
             prepare: prepareSmolSmoltalk,
             tokenPath,
+            supervised: true,
         });
     }
     finally {

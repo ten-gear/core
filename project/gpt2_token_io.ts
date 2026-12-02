@@ -13,6 +13,17 @@ import type { TokenSplit } from "./tinystories_data.js";
 export const SEPARATOR = "<|endoftext|>";
 export const EOT = 50256;
 
+export type SupervisedDocument = {
+    ids: number[];
+    supervision: Uint8Array;
+};
+
+export function maskPathFor(binPath: string): string {
+    if (!binPath.endsWith(".bin"))
+        throw new Error(`${binPath} is not a token bin`);
+    return `${binPath.slice(0, -".bin".length)}.mask`;
+}
+
 const ENCODE_CHARS = 512 * 1024;
 const TOKEN_BUFFER = 1 << 20;
 const COPY_BUFFER = 8 * 1024 * 1024;
@@ -168,6 +179,46 @@ class TokenWriter {
     }
 }
 
+class MaskWriter {
+    bytes = 0;
+    private count = 0;
+    private position = 0;
+    private readonly buffer = new Uint8Array(TOKEN_BUFFER);
+
+    constructor(private readonly file: FileHandle) {}
+
+    async push(mask: Uint8Array): Promise<void> {
+        for (let i = 0; i < mask.length; i++) {
+            const value = mask[i]!;
+            if (value !== 0 && value !== 1)
+                throw new Error(`supervision ${value} is not 0 or 1`);
+            this.buffer[this.count++] = value;
+            if (this.count === this.buffer.length)
+                await this.flush();
+        }
+    }
+
+    async finish(): Promise<void> {
+        await this.flush();
+        await this.file.close();
+    }
+
+    private async flush(): Promise<void> {
+        if (this.count === 0) return;
+        const length = this.count;
+        let written = 0;
+        while (written < length) {
+            const { bytesWritten } = await this.file.write(this.buffer, written, length - written, this.position);
+            if (bytesWritten === 0)
+                throw new Error("failed to write mask file");
+            written += bytesWritten;
+            this.position += bytesWritten;
+        }
+        this.bytes += length;
+        this.count = 0;
+    }
+}
+
 function shardBinPath(directory: string, name: string): string {
     return join(directory, "shards", `${name}.bin`);
 }
@@ -232,36 +283,48 @@ async function preview(encoder: Tiktoken, bin: string): Promise<void> {
     }
 }
 
-export async function completedShard(binPath: string, metaPath: string, name: string, sourceBytes: number): Promise<ShardRecord | undefined> {
+export async function completedShard(binPath: string, metaPath: string, name: string, sourceBytes: number, requireMask = false): Promise<ShardRecord | undefined> {
     const existing = await readTokenMeta(metaPath);
     const binStat = await stat(binPath).catch(() => undefined);
     const shard = existing?.shards[0];
-    if (existing && existing.sourceBytes === sourceBytes && existing.tokens > 0
+    if (!(existing && existing.sourceBytes === sourceBytes && existing.tokens > 0
         && existing.shards.length === 1 && shard?.name === name && shard.bytes === sourceBytes
-        && shard.tokens === existing.tokens && binStat?.size === existing.tokens * 2)
-        return shard;
-    return undefined;
+        && shard.tokens === existing.tokens && binStat?.size === existing.tokens * 2))
+        return undefined;
+    if (requireMask) {
+        const maskStat = await stat(maskPathFor(binPath)).catch(() => undefined);
+        if (maskStat?.size !== existing.tokens) return undefined;
+    }
+    return shard;
 }
 
 export async function encodeShard(options: {
     encoder: Tiktoken;
-    documents: AsyncIterable<string>;
+    documents?: AsyncIterable<string>;
+    supervised?: AsyncIterable<SupervisedDocument>;
     binPath: string;
     metaPath: string;
     name: string;
     sourceBytes: number;
     label: string;
 }): Promise<ShardRecord> {
-    const existing = await completedShard(options.binPath, options.metaPath, options.name, options.sourceBytes);
+    if ((options.documents === undefined) === (options.supervised === undefined))
+        throw new Error(`${options.label} needs text documents or supervised documents`);
+    const masked = options.supervised !== undefined;
+    const existing = await completedShard(options.binPath, options.metaPath, options.name, options.sourceBytes, masked);
     if (existing) {
         console.log(`${options.label}: ${existing.tokens.toLocaleString()} tokens already encoded`);
         return existing;
     }
 
     const tmp = `${options.binPath}.tmp`;
+    const maskPath = maskPathFor(options.binPath);
+    const maskTmp = `${maskPath}.tmp`;
     await mkdir(dirname(options.binPath), { recursive: true });
     await rm(tmp, { force: true });
+    if (masked) await rm(maskTmp, { force: true });
     const writer = new TokenWriter(await open(tmp, "w"));
+    const maskWriter = masked ? new MaskWriter(await open(maskTmp, "w")) : undefined;
     const pieces: string[] = [];
     let pieceChars = 0;
     let documents = 0;
@@ -275,35 +338,61 @@ export async function encodeShard(options: {
         pieceChars = 0;
     };
 
+    const report = (): void => {
+        if (documents % 50_000 === 0)
+            console.log(`${options.label}: documents ${documents.toLocaleString()}  tokens ${writer.tokens.toLocaleString()}`);
+    };
+
     try {
         console.log(`${options.label}: encoding`);
-        for await (const document of options.documents) {
-            if (document.length === 0) continue;
-            const piece = document.endsWith(SEPARATOR) ? document : document + SEPARATOR;
-            pieces.push(piece);
-            pieceChars += piece.length;
-            documents++;
-            if (pieceChars >= ENCODE_CHARS)
-                await flushPieces();
-            if (documents % 50_000 === 0) {
-                console.log(`${options.label}: documents ${documents.toLocaleString()}  tokens ${writer.tokens.toLocaleString()}`);
+        if (options.supervised !== undefined) {
+            for await (const document of options.supervised) {
+                if (document.ids.length === 0) continue;
+                if (document.supervision.length !== document.ids.length)
+                    throw new Error(`${options.label} supervision has ${document.supervision.length} bytes for ${document.ids.length} tokens`);
+                await writer.push(document.ids);
+                await maskWriter!.push(document.supervision);
+                documents++;
+                report();
             }
         }
-        await flushPieces();
+        else {
+            for await (const document of options.documents!) {
+                if (document.length === 0) continue;
+                const piece = document.endsWith(SEPARATOR) ? document : document + SEPARATOR;
+                pieces.push(piece);
+                pieceChars += piece.length;
+                documents++;
+                if (pieceChars >= ENCODE_CHARS)
+                    await flushPieces();
+                report();
+            }
+            await flushPieces();
+        }
         await writer.finish();
+        await maskWriter?.finish();
         closed = true;
         if (writer.tokens < 1)
             throw new Error(`${options.label} produced no tokens`);
+        if (maskWriter !== undefined && maskWriter.bytes !== writer.tokens)
+            throw new Error(`${options.label} mask has ${maskWriter.bytes} bytes for ${writer.tokens} tokens`);
     }
     catch (error) {
-        if (!closed)
+        if (!closed) {
             await writer.finish().catch(() => undefined);
+            await maskWriter?.finish().catch(() => undefined);
+        }
         await rm(tmp, { force: true });
+        if (masked) await rm(maskTmp, { force: true });
         throw error;
     }
 
     await rm(options.binPath, { force: true });
     await rename(tmp, options.binPath);
+    if (masked) {
+        await rm(maskPath, { force: true });
+        await rename(maskTmp, maskPath);
+    }
     const record: ShardRecord = { name: options.name, bytes: options.sourceBytes, tokens: writer.tokens };
     const meta: TokenMeta = {
         sourceBytes: options.sourceBytes,
@@ -313,7 +402,8 @@ export async function encodeShard(options: {
         shards: [record],
     };
     await writeTokenMeta(options.metaPath, meta);
-    console.log(`${options.label}: wrote ${writer.tokens.toLocaleString()} tokens to ${options.binPath}`);
+    const written = masked ? `${options.binPath} and ${maskPath}` : options.binPath;
+    console.log(`${options.label}: wrote ${writer.tokens.toLocaleString()} tokens to ${written}`);
     return record;
 }
 
@@ -327,11 +417,36 @@ async function writeAt(file: FileHandle, buffer: Uint8Array, length: number, pos
     }
 }
 
+async function copyFileInto(output: FileHandle, sourcePath: string, expected: number, position: number): Promise<number> {
+    const info = await stat(sourcePath);
+    if (info.size !== expected)
+        throw new Error(`${sourcePath} is ${info.size} bytes, expected ${expected}`);
+    const input = await open(sourcePath, "r");
+    try {
+        const chunk = new Uint8Array(COPY_BUFFER);
+        let offset = 0;
+        while (offset < info.size) {
+            const length = Math.min(chunk.length, info.size - offset);
+            const { bytesRead } = await input.read(chunk, 0, length, offset);
+            if (bytesRead === 0)
+                throw new Error(`${sourcePath} ended after ${offset} of ${info.size} bytes`);
+            await writeAt(output, chunk, bytesRead, position);
+            offset += bytesRead;
+            position += bytesRead;
+        }
+    }
+    finally {
+        await input.close();
+    }
+    return position;
+}
+
 async function concatShards(options: {
     encoder: Tiktoken;
     directory: string;
     split: TokenSplit;
     shards: ShardRecord[];
+    masked: boolean;
 }): Promise<void> {
     if (options.shards.length === 0)
         throw new Error(`no ${options.split} shards to concatenate`);
@@ -342,57 +457,55 @@ async function concatShards(options: {
         tokens += shard.tokens;
     }
     const bin = join(options.directory, `${options.split}.bin`);
+    const mask = maskPathFor(bin);
     const metaPath = join(options.directory, `${options.split}.json`);
     const existing = await readTokenMeta(metaPath);
     const binStat = await stat(bin).catch(() => undefined);
+    const maskStat = options.masked ? await stat(mask).catch(() => undefined) : undefined;
     if (existing && existing.sourceBytes === sourceBytes && existing.tokens === tokens
-        && sameShards(existing.shards, options.shards) && binStat?.size === tokens * 2) {
+        && sameShards(existing.shards, options.shards) && binStat?.size === tokens * 2
+        && (!options.masked || maskStat?.size === tokens)) {
         console.log(`${options.split}: ${tokens.toLocaleString()} tokens already encoded`);
         return;
     }
 
     const tmp = `${bin}.tmp`;
+    const maskTmp = `${mask}.tmp`;
     await rm(tmp, { force: true });
+    if (options.masked) await rm(maskTmp, { force: true });
     const output = await open(tmp, "w");
+    const maskOutput = options.masked ? await open(maskTmp, "w") : undefined;
     let position = 0;
+    let maskPosition = 0;
     try {
         console.log(`${options.split}: concatenating ${options.shards.length} shards`);
         for (const shard of options.shards) {
             const shardBin = shardBinPath(options.directory, shard.name);
-            const info = await stat(shardBin);
-            const expected = shard.tokens * 2;
-            if (info.size !== expected)
-                throw new Error(`${shardBin} is ${info.size} bytes, expected ${expected}`);
             console.log(`${options.split}: copying ${shard.name} (${shard.tokens.toLocaleString()} tokens)`);
-            const input = await open(shardBin, "r");
-            try {
-                const chunk = new Uint8Array(COPY_BUFFER);
-                let offset = 0;
-                while (offset < info.size) {
-                    const length = Math.min(chunk.length, info.size - offset);
-                    const { bytesRead } = await input.read(chunk, 0, length, offset);
-                    if (bytesRead === 0)
-                        throw new Error(`${shardBin} ended after ${offset} of ${info.size} bytes`);
-                    await writeAt(output, chunk, bytesRead, position);
-                    offset += bytesRead;
-                    position += bytesRead;
-                }
-            }
-            finally {
-                await input.close();
-            }
+            position = await copyFileInto(output, shardBin, shard.tokens * 2, position);
+            if (maskOutput !== undefined)
+                maskPosition = await copyFileInto(maskOutput, maskPathFor(shardBin), shard.tokens, maskPosition);
         }
         if (position !== tokens * 2)
             throw new Error(`${options.split} concatenated ${position} bytes, expected ${tokens * 2}`);
+        if (options.masked && maskPosition !== tokens)
+            throw new Error(`${options.split} concatenated ${maskPosition} mask bytes, expected ${tokens}`);
     }
     catch (error) {
         await output.close().catch(() => undefined);
+        await maskOutput?.close().catch(() => undefined);
         await rm(tmp, { force: true });
+        if (options.masked) await rm(maskTmp, { force: true });
         throw error;
     }
     await output.close();
+    await maskOutput?.close();
     await rm(bin, { force: true });
     await rename(tmp, bin);
+    if (options.masked) {
+        await rm(mask, { force: true });
+        await rename(maskTmp, mask);
+    }
     await writeTokenMeta(metaPath, {
         sourceBytes,
         tokens,
@@ -400,7 +513,8 @@ async function concatShards(options: {
         eot: EOT,
         shards: options.shards,
     });
-    console.log(`${options.split}: wrote ${tokens.toLocaleString()} tokens to ${bin}`);
+    const written = options.masked ? `${bin} and ${mask}` : bin;
+    console.log(`${options.split}: wrote ${tokens.toLocaleString()} tokens to ${written}`);
     await preview(options.encoder, bin);
 }
 
@@ -574,6 +688,7 @@ export async function installShards(directory: string, sources: ShardSource[]): 
             shardMetaPath(directory, stem),
             stem,
             source.bytes,
+            source.format === "chat-messages",
         );
         if (existing) {
             console.log(`${source.split} ${stem}: ${existing.tokens.toLocaleString()} tokens already encoded`);
@@ -587,20 +702,26 @@ export async function installShards(directory: string, sources: ShardSource[]): 
         await encodePending(directory, sources, pending, records);
 
     // Source order, not completion order. concatShards appends each split in this order.
-    const grouped = new Map<TokenSplit, ShardRecord[]>();
+    const grouped = new Map<TokenSplit, { shards: ShardRecord[]; masked: boolean }>();
     for (let index = 0; index < sources.length; index++) {
         const source = sources[index]!;
         const record = records[index];
         if (record === undefined)
             throw new Error(`missing encoded shard ${source.name}`);
-        const list = grouped.get(source.split) ?? [];
-        list.push(record);
-        grouped.set(source.split, list);
+        const masked = source.format === "chat-messages";
+        const group = grouped.get(source.split);
+        if (group === undefined) {
+            grouped.set(source.split, { shards: [record], masked });
+            continue;
+        }
+        if (group.masked !== masked)
+            throw new Error(`${source.split} mixes chat-messages with other documents`);
+        group.shards.push(record);
     }
     for (const split of ["train", "valid"] as const) {
-        const shards = grouped.get(split);
-        if (shards === undefined || shards.length === 0)
+        const group = grouped.get(split);
+        if (group === undefined || group.shards.length === 0)
             throw new Error(`no ${split} shards`);
-        await concatShards({ encoder, directory, split, shards });
+        await concatShards({ encoder, directory, split, shards: group.shards, masked: group.masked });
     }
 }
