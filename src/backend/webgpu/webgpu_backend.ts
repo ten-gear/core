@@ -7,6 +7,7 @@ import {
     EMBEDDING_BACKWARD_CONTIGUOUS_SHADER, EMBEDDING_BACKWARD_SHADER, EMBEDDING_CONTIGUOUS_SHADER, EMBEDDING_SHADER, GATHER_SHADER, MATMUL_SHADER, MAX_DIMS, reduceShader, SCATTER_SHADER, SGD_MOMENTUM_SHADER, SGD_SHADER,
     LAYERNORM_BACKWARD_INPUT_SHADER, LAYERNORM_BACKWARD_PARAMS_SHADER, LAYERNORM_SHADER,
     ropeShader, softmaxBackwardShader, softmaxShader, stridedMapShader, stridedZipShader, WORKGROUP_SIZE,
+    WRITE_TIME_SLICE_SHADER,
 } from './webgpu_kernels.js';
 import { WebGPUStorage } from './webgpu_storage.js';
 
@@ -884,21 +885,52 @@ export class WebGpuBackend implements DeviceBackend {
         return [batches, heads, time, headDim];
     }
 
+    private attentionPrefix(
+        outShape: Shape, lseShape: Shape,
+        queryShape: Shape, keyShape: Shape, valueShape: Shape,
+        scale: number, causal: boolean, offset: number,
+    ): [number, number, number, number] {
+        if (queryShape.length !== 4 || keyShape.length !== 4 || valueShape.length !== 4)
+            throw new Error('attention expects rank-4 [batch, heads, time, headDim] inputs');
+        if (!same(outShape, queryShape) || !same(valueShape, keyShape))
+            throw new Error('attention input/output shape mismatch');
+        const batches = queryShape[0]!, heads = queryShape[1]!;
+        const time = queryShape[2]!, headDim = queryShape[3]!;
+        const kvLen = keyShape[2]!;
+        if (keyShape[0] !== batches || keyShape[1] !== heads || keyShape[3] !== headDim)
+            throw new Error('attention key batch, heads, and head dimension must match the query');
+        if (batches <= 0 || heads <= 0 || time <= 0 || kvLen <= 0)
+            throw new Error('attention requires non-empty batch, head, and time dimensions');
+        if (headDim !== 32 && headDim !== 64 && headDim !== 128)
+            throw new Error('attention supports head dimensions 32, 64, and 128');
+        if (lseShape.length !== 3
+            || lseShape[0] !== batches || lseShape[1] !== heads || lseShape[2] !== time)
+            throw new Error('attention expects lse shape [batch, heads, time]');
+        if (!Number.isFinite(scale)) throw new Error('attention expects a finite scale');
+        if (!Number.isInteger(offset) || offset < 0)
+            throw new Error('attention expects a non-negative integer offset');
+        if (causal && offset + time > kvLen)
+            throw new Error('attention causal offset does not fit the key prefix');
+        return [batches, heads, time, headDim];
+    }
+
     attention(
         outStorage: BackendStorage, outShape: Shape, outStride: Stride,
         lseStorage: BackendStorage, lseShape: Shape, lseStride: Stride,
         queryStorage: BackendStorage, queryShape: Shape, queryStride: Stride,
         keyStorage: BackendStorage, keyShape: Shape, keyStride: Stride,
         valueStorage: BackendStorage, valueShape: Shape, valueStride: Stride,
-        scale: number, causal: boolean): void {
-        const [batches, heads, time, headDim] = this.attentionDimensions(
-            outShape, lseShape, queryShape, keyShape, valueShape, scale, 'attention');
+        scale: number, causal: boolean, offset: number): void {
+        const [batches, heads, time, headDim] = this.attentionPrefix(
+            outShape, lseShape, queryShape, keyShape, valueShape, scale, causal, offset);
+        const kvLen = keyShape[2]!;
         const out = gpuStorage(outStorage), lse = gpuStorage(lseStorage);
         const query = gpuStorage(queryStorage), key = gpuStorage(keyStorage);
         const value = gpuStorage(valueStorage);
         const params = this.params([
             batches, heads, time, headDim, floatBits(scale), Number(causal),
             ...outStride, ...lseStride, ...queryStride, ...keyStride, ...valueStride,
+            kvLen, offset,
         ]);
         const workgroups = batches * heads * Math.ceil(time / ATTENTION_TILE);
         this.submit(`attention:${headDim}`, attentionShader(headDim), [
@@ -909,6 +941,32 @@ export class WebGpuBackend implements DeviceBackend {
             { binding: 4, resource: { buffer: lse.buffer } },
             { binding: 5, resource: { buffer: params } },
         ], [workgroups], [params]);
+    }
+
+    writeTimeSlice(
+        dstStorage: BackendStorage, dstShape: Shape, dstStride: Stride,
+        srcStorage: BackendStorage, srcShape: Shape, srcStride: Stride,
+        offset: number): void {
+        if (dstShape.length !== 4 || srcShape.length !== 4)
+            throw new Error('writeTimeSlice expects rank-4 tensors');
+        const batch = srcShape[0]!, heads = srcShape[1]!, span = srcShape[2]!, dim = srcShape[3]!;
+        if (dstShape[0] !== batch || dstShape[1] !== heads || dstShape[3] !== dim)
+            throw new Error('writeTimeSlice batch, heads, and dim must match');
+        if (!Number.isInteger(offset) || offset < 0 || offset + span > dstShape[2]!)
+            throw new Error('writeTimeSlice offset is outside the destination');
+        if (span === 0) return;
+        const dst = gpuStorage(dstStorage);
+        const src = gpuStorage(srcStorage);
+        const params = this.params([
+            batch, heads, span, dim, offset,
+            ...srcStride, ...dstStride,
+        ]);
+        const count = batch * heads * span * dim;
+        this.submit('write-time-slice', WRITE_TIME_SLICE_SHADER, [
+            { binding: 0, resource: { buffer: src.buffer } },
+            { binding: 1, resource: { buffer: dst.buffer } },
+            { binding: 2, resource: { buffer: params } },
+        ], [Math.ceil(count / 64)], [params]);
     }
 
     attentionBackward(

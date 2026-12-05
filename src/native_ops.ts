@@ -245,7 +245,7 @@ export function tensorAttention(
     query: TensorBuffer, queryShape: Shape, queryStride: Stride,
     key: TensorBuffer, keyShape: Shape, keyStride: Stride,
     value: TensorBuffer, valueShape: Shape, valueStride: Stride,
-    scale: number, causal: boolean,
+    scale: number, causal: boolean, offset: number,
 ): void {
     getBackend().attention(
         out, outShape, outStride,
@@ -253,8 +253,16 @@ export function tensorAttention(
         query, queryShape, queryStride,
         key, keyShape, keyStride,
         value, valueShape, valueStride,
-        scale, causal,
+        scale, causal, offset,
     );
+}
+
+export function tensorWriteTimeSlice(
+    dst: TensorBuffer, dstShape: Shape, dstStride: Stride,
+    src: TensorBuffer, srcShape: Shape, srcStride: Stride,
+    offset: number,
+): void {
+    getBackend().writeTimeSlice(dst, dstShape, dstStride, src, srcShape, srcStride, offset);
 }
 
 export function tensorAttentionBackward(

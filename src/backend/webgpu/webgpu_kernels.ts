@@ -343,6 +343,30 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
 export const ATTENTION_TILE = 8;
 
+export const WRITE_TIME_SLICE_SHADER = `
+@group(0) @binding(0) var<storage, read> src_data: array<f32>;
+@group(0) @binding(1) var<storage, read_write> dst_data: array<f32>;
+@group(0) @binding(2) var<storage, read> params: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+    let heads = params[1];
+    let span = params[2];
+    let dim = params[3];
+    let count = params[0] * heads * span * dim;
+    let index = gid.x;
+    if (index >= count) { return; }
+    let feature = index % dim;
+    let after_feature = index / dim;
+    let time = after_feature % span;
+    let after_time = after_feature / span;
+    let head = after_time % heads;
+    let batch = after_time / heads;
+    let offset = params[4];
+    let src_pos = batch * params[5] + head * params[6] + time * params[7] + feature * params[8];
+    let dst_pos = batch * params[9] + head * params[10] + (offset + time) * params[11] + feature * params[12];
+    dst_data[dst_pos] = src_data[src_pos];
+}`;
+
 export function attentionShader(headDim: number): string {
     return `
 @group(0) @binding(0) var<storage, read> query_data: array<f32>;
@@ -359,6 +383,8 @@ var<workgroup> score_tile: array<f32, ${ATTENTION_TILE * ATTENTION_TILE}>;
 fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
     let heads = params[1];
     let time = params[2];
+    let kv_len = params[25];
+    let cache_offset = params[26];
     let query_tiles = (time + ${ATTENTION_TILE - 1}u) / ${ATTENTION_TILE}u;
     let query_tile_index = wid.x % query_tiles;
     let head = (wid.x / query_tiles) % heads;
@@ -384,24 +410,24 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid:
     }
     workgroupBarrier();
 
-    for (var key_start = 0u; key_start < time; key_start += ${ATTENTION_TILE}u) {
+    for (var key_start = 0u; key_start < kv_len; key_start += ${ATTENTION_TILE}u) {
         for (var index = tid; index < ${ATTENTION_TILE * headDim}u; index += ${ATTENTION_TILE}u) {
             let row = index / ${headDim}u;
             let feature = index % ${headDim}u;
             let key_time = key_start + row;
             key_tile[index] = select(0.0, key_data[
                 batch * params[17] + head * params[18] + key_time * params[19] + feature * params[20]
-            ], key_time < time);
+            ], key_time < kv_len);
             value_tile[index] = select(0.0, value_data[
                 batch * params[21] + head * params[22] + key_time * params[23] + feature * params[24]
-            ], key_time < time);
+            ], key_time < kv_len);
         }
         workgroupBarrier();
 
         for (var key_row = 0u; key_row < ${ATTENTION_TILE}u; key_row++) {
             let key_time = key_start + key_row;
             var score = -3.402823466e+38;
-            if (row_valid && key_time < time && (!causal || key_time <= query_time)) {
+            if (row_valid && key_time < kv_len && (!causal || key_time <= query_time + cache_offset)) {
                 score = 0.0;
                 for (var feature = 0u; feature < ${headDim}u; feature++) {
                     score += query_tile[tid * ${headDim}u + feature]
