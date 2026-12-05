@@ -783,9 +783,9 @@ void export_rope(Napi::Env env, Napi::Object& exports, const char* name, RopeFn 
 
 Napi::Value bind_attention(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
-    if (info.Length() != 17) {
+    if (info.Length() != 18) {
         throw Napi::TypeError::New(env,
-            "attention expects (out, outShape, outStride, lse, lseShape, lseStride, query, queryShape, queryStride, key, keyShape, keyStride, value, valueShape, valueStride, scale, causal)");
+            "attention expects (out, outShape, outStride, lse, lseShape, lseStride, query, queryShape, queryStride, key, keyShape, keyStride, value, valueShape, valueStride, scale, causal, offset)");
     }
     std::vector<int32_t> out_shape = read_i32_array(env, info[1], "outShape");
     std::vector<int32_t> out_stride = read_i32_array(env, info[2], "outStride");
@@ -802,8 +802,8 @@ Napi::Value bind_attention(const Napi::CallbackInfo& info) {
     check_rank(env, query_shape, query_stride, "query");
     check_rank(env, key_shape, key_stride, "key");
     check_rank(env, value_shape, value_stride, "value");
-    if (!info[15].IsNumber() || !info[16].IsBoolean())
-        throw Napi::TypeError::New(env, "attention scale must be a number and causal must be a boolean");
+    if (!info[15].IsNumber() || !info[16].IsBoolean() || !info[17].IsNumber())
+        throw Napi::TypeError::New(env, "attention scale must be a number, causal a boolean, and offset an integer");
 
     tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
     tsgrad::View lse = make_view(env, info[3], lse_shape, lse_stride, "lse");
@@ -812,7 +812,27 @@ Napi::Value bind_attention(const Napi::CallbackInfo& info) {
     tsgrad::View value = make_view(env, info[12], value_shape, value_stride, "value");
     const float scale = info[15].As<Napi::Number>().FloatValue();
     const bool causal = info[16].As<Napi::Boolean>().Value();
-    call_native(env, [&](){ tsgrad::attention(out, lse, query, key, value, scale, causal); });
+    const int32_t offset = info[17].As<Napi::Number>().Int32Value();
+    call_native(env, [&](){ tsgrad::attention(out, lse, query, key, value, scale, causal, offset); });
+    return env.Undefined();
+}
+
+Napi::Value bind_write_time_slice(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 7)
+        throw Napi::TypeError::New(env, "writeTimeSlice expects (dst, dstShape, dstStride, src, srcShape, srcStride, offset)");
+    std::vector<int32_t> dst_shape = read_i32_array(env, info[1], "dstShape");
+    std::vector<int32_t> dst_stride = read_i32_array(env, info[2], "dstStride");
+    std::vector<int32_t> src_shape = read_i32_array(env, info[4], "srcShape");
+    std::vector<int32_t> src_stride = read_i32_array(env, info[5], "srcStride");
+    check_rank(env, dst_shape, dst_stride, "dst");
+    check_rank(env, src_shape, src_stride, "src");
+    if (!info[6].IsNumber())
+        throw Napi::TypeError::New(env, "writeTimeSlice offset must be an integer");
+    tsgrad::View dst = make_view(env, info[0], dst_shape, dst_stride, "dst");
+    tsgrad::View src = make_view(env, info[3], src_shape, src_stride, "src");
+    const int32_t offset = info[6].As<Napi::Number>().Int32Value();
+    call_native(env, [&](){ tsgrad::write_time_slice(dst, src, offset); });
     return env.Undefined();
 }
 
@@ -915,6 +935,7 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
     export_rope(env, exports, "ropeBackward", tsgrad::rope_backward);
     exports.Set("attention", Napi::Function::New(env, bind_attention));
     exports.Set("attentionBackward", Napi::Function::New(env, bind_attention_backward));
+    exports.Set("writeTimeSlice", Napi::Function::New(env, bind_write_time_slice));
 
     export_zip(env, exports, "matmul", tsgrad::matmul);
     export_conv(env, exports, "conv1d", tsgrad::conv1d);
