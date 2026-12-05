@@ -73,6 +73,19 @@ function encodeKept(encoder: Tiktoken, kept: ChatMessage[]): { ids: number[]; fl
     return { ids, flags };
 }
 
+// The tokens appended when a cached conversation gains another user turn:
+// the joining newline, the user message, and the next assistant header.
+export function encodeNextTurn(encoder: Tiktoken, content: string): number[] {
+    const ids: number[] = [];
+    const flags: number[] = [];
+    appendSegment(encoder, "\n", false, ids, flags);
+    appendSegment(encoder, "user\n", false, ids, flags);
+    appendSegment(encoder, content, false, ids, flags);
+    appendSegment(encoder, "\n", false, ids, flags);
+    appendSegment(encoder, "assistant\n", false, ids, flags);
+    return ids;
+}
+
 // Turn ids in training order, without the trailing <|endoftext|>.
 export function encodeTurns(encoder: Tiktoken, messages: unknown, path = "conversation"): number[] | undefined {
     const kept = chatMessages(messages, path);
