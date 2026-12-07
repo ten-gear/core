@@ -297,10 +297,8 @@ export class MHAFlashAttention extends Layer {
         let value = v;
         let attentionOffset = 0;
         if (cache !== undefined) {
-            const storedKey = k.tocontiguous();
-            const storedValue = v.tocontiguous();
-            writeTimeSlice(cache.key, storedKey.data, origin);
-            writeTimeSlice(cache.value, storedValue.data, origin);
+            writeTimeSlice(cache.key, k.data, origin);
+            writeTimeSlice(cache.value, v.data, origin);
             key = new Tensor(timePrefix(cache.key, origin + time));
             value = new Tensor(timePrefix(cache.value, origin + time));
             attentionOffset = origin;

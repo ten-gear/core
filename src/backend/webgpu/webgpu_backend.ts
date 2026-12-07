@@ -2,13 +2,24 @@ import type {
     BackendStorage, BinaryOp, DeviceBackend, ReduceOp, Shape, Stride, UnaryOp,
 } from '../device_backend.js';
 import {
-    ADAMW_SHADER, alignedMapShader, alignedZipShader, ATTENTION_TILE, attentionBackwardKeyValueShader,
-    attentionBackwardQueryShader, attentionShader, CONV1D_SHADER, CONV2D_SHADER, FILL_SHADER,
-    EMBEDDING_BACKWARD_CONTIGUOUS_SHADER, EMBEDDING_BACKWARD_SHADER, EMBEDDING_CONTIGUOUS_SHADER, EMBEDDING_SHADER, GATHER_SHADER,
-    inPlaceAlignedMapShader, inPlaceAlignedZipShader, MATMUL_SHADER, MAX_DIMS, reduceShader, SCATTER_SHADER, SGD_MOMENTUM_SHADER, SGD_SHADER,
-    LAYERNORM_BACKWARD_INPUT_SHADER, LAYERNORM_BACKWARD_PARAMS_SHADER, LAYERNORM_SHADER,
-    ropeShader, softmaxBackwardShader, softmaxShader, stridedMapShader, stridedZipShader, WORKGROUP_SIZE,
-    WRITE_TIME_SLICE_SHADER,
+    adamwShader, alignedMapShader, alignedZipShader,
+    ATTENTION_DECODE_KEYS_PER_SPLIT, ATTENTION_DECODE_MAX_SPLITS, attentionBackwardKeyColumns,
+    attentionBackwardKeyValueShader, attentionBackwardQueryRows, attentionBackwardQueryShader,
+    attentionDecodeCombineShader, attentionDecodeShader, attentionDeltaShader, attentionForwardRows,
+    attentionShader, CONV1D_SHADER, CONV2D_SHADER, fillShader,
+    EMBEDDING_BACKWARD_CONTIGUOUS_SHADER, EMBEDDING_BACKWARD_SHADER, EMBEDDING_COLUMNS, EMBEDDING_SHADER,
+    embeddingContiguousShader, GATHER_SHADER,
+    GEMV_COL_MAJOR_COLUMNS, GEMV_COLUMNS, GEMV_MAX_ROWS, GEMV_ROW_MAJOR_SHADER, gemvColMajorShader,
+    inPlaceAlignedMapShader, inPlaceAlignedZipShader, MATMUL_TILE, matmulShader, MAX_DIMS,
+    REDUCE_CHUNK_ROWS, REDUCE_SUM_FINALIZE_SHADER, REDUCE_SUM_PARTIAL_SHADER, reduceShader,
+    SCATTER_SHADER, sgdMomentumShader, sgdShader,
+    LAYERNORM_BACKWARD_INPUT_CONTIGUOUS_SHADER, LAYERNORM_BACKWARD_INPUT_SHADER,
+    LAYERNORM_BACKWARD_PARAMS_FINALIZE_SHADER, LAYERNORM_BACKWARD_PARAMS_PARTIAL_SHADER, LAYERNORM_BACKWARD_PARAMS_SHADER,
+    LAYERNORM_CACHED_FEATURES, LAYERNORM_CONTIGUOUS_SHADER, LAYERNORM_PARAMS_CHUNK_ROWS, LAYERNORM_SHADER,
+    ROW_BROADCAST_COLUMNS, ROW_BROADCAST_ROWS, rowBroadcastZipShader, ropeContiguousShader, ropeShader,
+    softmaxBackwardContiguousShader, softmaxBackwardShader, softmaxContiguousShader, softmaxShader,
+    stridedMapShader, stridedZipShader, WORKGROUP_SIZE,
+    WRITE_TIME_SLICE_WORKGROUP, writeTimeSliceShader,
 } from './webgpu_kernels.js';
 import { WebGPUStorage } from './webgpu_storage.js';
 
@@ -57,6 +68,50 @@ function contiguous(shape: Shape, stride: Stride): boolean {
         expected *= shape[i]!;
     }
     return true;
+}
+
+// (row stride, column stride, batch stride, base offset)
+type MatmulLayout = [number, number, number, number];
+
+// One stride that steps through every batch, or null when the batch dimensions
+// do not collapse into a single arithmetic sequence.
+function batchStride(batchShape: Shape, stride: Stride): number | null {
+    let result: number | null = null;
+    let span = 1;
+    for (let i = batchShape.length - 1; i >= 0; i--) {
+        const size = batchShape[i]!;
+        if (size === 1) continue;
+        if (result === null) {
+            result = stride[i]!;
+        } else if (stride[i] !== result * span) {
+            return null;
+        }
+        span *= size;
+    }
+    return result ?? 0;
+}
+
+interface RowBroadcast { row: 'a' | 'b'; rows: number; cols: number; rowStride: number }
+
+// A contiguous [..., cols] operand combined with a [cols] (or [1, ..., 1, cols]) row.
+function rowBroadcast(outShape: Shape, outStride: Stride,
+    aShape: Shape, aStride: Stride, bShape: Shape, bStride: Stride): RowBroadcast | null {
+    const rank = outShape.length;
+    if (rank < 2 || !contiguous(outShape, outStride)) return null;
+    const cols = outShape[rank - 1]!;
+    const rows = product(outShape) / cols;
+    const full = (shape: Shape, stride: Stride) => same(shape, outShape) && contiguous(shape, stride);
+    const isRow = (shape: Shape) => shape.length >= 1 && shape.length <= rank
+        && shape[shape.length - 1] === cols && shape.slice(0, -1).every(size => size === 1);
+    if (full(aShape, aStride) && isRow(bShape))
+        return { row: 'b', rows, cols, rowStride: bStride[bStride.length - 1]! };
+    if (full(bShape, bStride) && isRow(aShape))
+        return { row: 'a', rows, cols, rowStride: aStride[aStride.length - 1]! };
+    return null;
+}
+
+function aligned4(...values: number[]): boolean {
+    return values.every(value => value % 4 === 0);
 }
 
 function floatBits(value: number): number {
@@ -277,11 +332,12 @@ export class WebGpuBackend implements DeviceBackend {
             this.ensureEncoder().clearBuffer(target.buffer);
             return;
         }
-        const params = this.allocParams([target.numel, floatBits(value)], true);
-        this.submit('fill', FILL_SHADER, [
+        const vector = target.numel % 4 === 0, units = vector ? target.numel / 4 : target.numel;
+        const params = this.allocParams([units, floatBits(value)], true);
+        this.submit(`fill:${vector}`, fillShader(vector), [
             { binding: 0, resource: { buffer: target.buffer } },
             { binding: 1, resource: params },
-        ], this.dispatch1d(Math.ceil(target.numel / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
     }
 
     copyFromHost(storage: BackendStorage, values: Float32Array): void {
@@ -334,13 +390,15 @@ export class WebGpuBackend implements DeviceBackend {
         const size = product(outShape);
         if (size === 0) return;
         const aligned = same(outShape, inShape) && contiguous(outShape, outStride) && contiguous(inShape, inStride);
+        const vector = aligned && size % 4 === 0;
+        const units = vector ? size / 4 : size;
         if (out.buffer === input.buffer) {
             if (aligned) {
-                const params = this.allocParams([size], true);
-                this.submit(`map:${op}:inplace`, inPlaceAlignedMapShader(op), [
+                const params = this.allocParams([units], true);
+                this.submit(`map:${op}:inplace:${vector}`, inPlaceAlignedMapShader(op, vector), [
                     { binding: 0, resource: { buffer: out.buffer } },
                     { binding: 1, resource: params },
-                ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+                ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
                 return;
             }
             const temp = this.empty(out.numel);
@@ -350,14 +408,14 @@ export class WebGpuBackend implements DeviceBackend {
             return;
         }
         const params = aligned
-            ? this.allocParams([size], true)
+            ? this.allocParams([units], true)
             : this.allocParams([size, outShape.length, inShape.length, 0,
                 ...this.pad(outShape), ...this.pad(outStride), ...this.pad(inShape), ...this.pad(inStride)]);
-        this.submit(`map:${op}:${aligned}`, aligned ? alignedMapShader(op) : stridedMapShader(op), [
+        this.submit(`map:${op}:${aligned}:${vector}`, aligned ? alignedMapShader(op, vector) : stridedMapShader(op), [
             { binding: 0, resource: { buffer: input.buffer } },
             { binding: 1, resource: { buffer: out.buffer } },
             { binding: 2, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
     }
 
     zip(op: BinaryOp, outStorage: BackendStorage, outShape: Shape, outStride: Stride,
@@ -368,30 +426,40 @@ export class WebGpuBackend implements DeviceBackend {
         if (size === 0) return;
         const aligned = same(outShape, aShape) && same(outShape, bShape)
             && contiguous(outShape, outStride) && contiguous(aShape, aStride) && contiguous(bShape, bStride);
+        const vector = aligned && size % 4 === 0;
+        const units = vector ? size / 4 : size;
         const aliasA = out.buffer === a.buffer;
         const aliasB = out.buffer === b.buffer;
+        const broadcast = aligned ? null : rowBroadcast(outShape, outStride, aShape, aStride, bShape, bStride);
         if (aliasA || aliasB) {
             if (aligned) {
-                const params = this.allocParams([size], true);
+                const params = this.allocParams([units], true);
+                const workgroups = this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE));
                 if (aliasA && aliasB) {
-                    this.submit(`zip:${op}:inplace:both`, inPlaceAlignedZipShader(op, 'both'), [
+                    this.submit(`zip:${op}:inplace:both:${vector}`, inPlaceAlignedZipShader(op, 'both', vector), [
                         { binding: 0, resource: { buffer: out.buffer } },
                         { binding: 1, resource: params },
-                    ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+                    ], workgroups);
                 } else if (aliasA) {
-                    this.submit(`zip:${op}:inplace:left`, inPlaceAlignedZipShader(op, 'left'), [
+                    this.submit(`zip:${op}:inplace:left:${vector}`, inPlaceAlignedZipShader(op, 'left', vector), [
                         { binding: 0, resource: { buffer: out.buffer } },
                         { binding: 1, resource: { buffer: b.buffer } },
                         { binding: 2, resource: params },
-                    ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+                    ], workgroups);
                 } else {
-                    this.submit(`zip:${op}:inplace:right`, inPlaceAlignedZipShader(op, 'right'), [
+                    this.submit(`zip:${op}:inplace:right:${vector}`, inPlaceAlignedZipShader(op, 'right', vector), [
                         { binding: 0, resource: { buffer: out.buffer } },
                         { binding: 1, resource: { buffer: a.buffer } },
                         { binding: 2, resource: params },
-                    ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+                    ], workgroups);
                 }
                 return;
+            }
+            // In-place bias add: the output aliases the full operand, never the row.
+            if (broadcast) {
+                const full = broadcast.row === 'b' ? a : b, row = broadcast.row === 'b' ? b : a;
+                if (out.buffer === full.buffer && out.buffer !== row.buffer
+                    && this.rowBroadcastZip(op, broadcast, out, out, row, true)) return;
             }
             const temp = this.empty(out.numel);
             this.zip(op, temp, outShape, outStride, a, aShape, aStride, b, bShape, bStride);
@@ -399,18 +467,48 @@ export class WebGpuBackend implements DeviceBackend {
             this.release(temp);
             return;
         }
+        if (broadcast) {
+            const full = broadcast.row === 'b' ? a : b, row = broadcast.row === 'b' ? b : a;
+            if (this.rowBroadcastZip(op, broadcast, out, full, row, false)) return;
+        }
         const params = aligned
-            ? this.allocParams([size], true)
+            ? this.allocParams([units], true)
             : this.allocParams([size, outShape.length, aShape.length, bShape.length,
                 ...this.pad(outShape), ...this.pad(outStride),
                 ...this.pad(aShape), ...this.pad(aStride),
                 ...this.pad(bShape), ...this.pad(bStride)]);
-        this.submit(`zip:${op}:${aligned}`, aligned ? alignedZipShader(op) : stridedZipShader(op), [
+        this.submit(`zip:${op}:${aligned}:${vector}`, aligned ? alignedZipShader(op, vector) : stridedZipShader(op), [
             { binding: 0, resource: { buffer: a.buffer } },
             { binding: 1, resource: { buffer: b.buffer } },
             { binding: 2, resource: { buffer: out.buffer } },
             { binding: 3, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
+    }
+
+    private rowBroadcastZip(op: BinaryOp, broadcast: RowBroadcast,
+        out: WebGPUStorage, full: WebGPUStorage, row: WebGPUStorage, inPlace: boolean): boolean {
+        const { rows, cols, rowStride } = broadcast;
+        const vector = cols % 4 === 0 && rowStride === 1;
+        const columns = vector ? cols / 4 : cols;
+        const rowGroups = Math.ceil(rows / ROW_BROADCAST_ROWS);
+        if (rowGroups > this.maxWorkgroupsPerDim) return false;
+        const params = this.allocParams([rows, columns, rowStride], true);
+        const entries: GPUBindGroupEntry[] = inPlace
+            ? [
+                { binding: 0, resource: { buffer: out.buffer } },
+                { binding: 1, resource: { buffer: row.buffer } },
+                { binding: 2, resource: params },
+            ]
+            : [
+                { binding: 0, resource: { buffer: full.buffer } },
+                { binding: 1, resource: { buffer: row.buffer } },
+                { binding: 2, resource: { buffer: out.buffer } },
+                { binding: 3, resource: params },
+            ];
+        this.submit(`zip:${op}:row:${broadcast.row}:${vector}:${inPlace}`,
+            rowBroadcastZipShader(op, broadcast.row, vector, inPlace), entries,
+            [Math.ceil(columns / ROW_BROADCAST_COLUMNS), rowGroups]);
+        return true;
     }
 
     reduce(op: ReduceOp, outStorage: BackendStorage, outShape: Shape, outStride: Stride,
@@ -418,6 +516,7 @@ export class WebGpuBackend implements DeviceBackend {
         const out = gpuStorage(outStorage), input = gpuStorage(inputStorage);
         const outSize = product(outShape);
         if (outSize === 0) return;
+        if (op === 'sum' && this.chunkedSum(out, outShape, outStride, input, inShape, inStride, dim)) return;
         const params = this.allocParams([outSize, inShape.length, dim, inShape[dim]!,
             ...this.pad(outShape), ...this.pad(outStride), ...this.pad(inShape), ...this.pad(inStride)]);
         this.submit(`reduce:${op}`, reduceShader(op), [
@@ -425,6 +524,34 @@ export class WebGpuBackend implements DeviceBackend {
             { binding: 1, resource: { buffer: out.buffer } },
             { binding: 2, resource: params },
         ], this.dispatch1d(outSize));
+    }
+
+    private chunkedSum(out: WebGPUStorage, outShape: Shape, outStride: Stride,
+        input: WebGPUStorage, inShape: Shape, inStride: Stride, dim: number): boolean {
+        const dimSize = inShape[dim]!;
+        const outer = product(inShape.slice(0, dim)), inner = product(inShape.slice(dim + 1));
+        if (dimSize < 256 || inner < 32) return false;
+        if (!contiguous(inShape, inStride) || !contiguous(outShape, outStride)) return false;
+        const limit = this.maxWorkgroupsPerDim;
+        const columnGroups = Math.ceil(inner / WORKGROUP_SIZE);
+        const chunkRows = Math.max(REDUCE_CHUNK_ROWS, Math.ceil(dimSize / limit));
+        const chunks = Math.ceil(dimSize / chunkRows);
+        if (outer > limit || columnGroups > limit) return false;
+
+        const partial = this.empty(outer * chunks * inner);
+        const params = this.allocParams([outer, dimSize, inner, chunkRows, chunks, 0, 0, 0], true);
+        this.submit('reduce:sum:partial', REDUCE_SUM_PARTIAL_SHADER, [
+            { binding: 0, resource: { buffer: input.buffer } },
+            { binding: 1, resource: { buffer: partial.buffer } },
+            { binding: 2, resource: params },
+        ], [columnGroups, chunks, outer]);
+        this.submit('reduce:sum:finalize', REDUCE_SUM_FINALIZE_SHADER, [
+            { binding: 0, resource: { buffer: partial.buffer } },
+            { binding: 1, resource: { buffer: out.buffer } },
+            { binding: 2, resource: params },
+        ], [columnGroups, outer]);
+        this.release(partial);
+        return true;
     }
 
     matmul(outStorage: BackendStorage, _outShape: Shape, outStride: Stride,
@@ -445,27 +572,64 @@ export class WebGpuBackend implements DeviceBackend {
         if (batch === 0 || m === 0 || n === 0) return;
 
         const out = gpuStorage(outStorage), a = gpuStorage(aStorage), b = gpuStorage(bStorage);
+        const outLayout: MatmulLayout = [outStride[rank - 2]!, outStride[rank - 1]!, 0, 0];
+        const aLayout: MatmulLayout = [aStride[rank - 2]!, aStride[rank - 1]!, 0, 0];
+        const bLayout: MatmulLayout = [bStride[rank - 2]!, bStride[rank - 1]!, 0, 0];
+        const outBatch = batchStride(batchShape, outStride);
+        const aBatch = batchStride(batchShape, aStride);
+        const bBatch = batchStride(batchShape, bStride);
+        if (outBatch !== null && aBatch !== null && bBatch !== null) {
+            outLayout[2] = outBatch;
+            aLayout[2] = aBatch;
+            bLayout[2] = bBatch;
+            for (let start = 0; start < batch; start += this.maxWorkgroupsPerDim) {
+                outLayout[3] = start * outBatch;
+                aLayout[3] = start * aBatch;
+                bLayout[3] = start * bBatch;
+                const count = Math.min(this.maxWorkgroupsPerDim, batch - start);
+                this.matmulKernel(out, a, b, m, n, k, count, outLayout, aLayout, bLayout);
+            }
+            return;
+        }
         const batchIndex = new Array(batchRank).fill(0);
         for (let ordinal = 0; ordinal < batch; ordinal++) {
-            let aBase = 0, bBase = 0, outBase = 0;
-            if (batchRank > 0) {
-                positionToIndex(ordinal, batchShape, batchIndex);
-                aBase = leadingOffset(batchIndex, aStride, batchRank);
-                bBase = leadingOffset(batchIndex, bStride, batchRank);
-                outBase = leadingOffset(batchIndex, outStride, batchRank);
-            }
-            const params = this.allocParams([
-                m, n, k,
-                outStride[rank - 2]!, outStride[rank - 1]!,
-                aStride[rank - 2]!, aStride[rank - 1]!,
-                bStride[rank - 2]!, bStride[rank - 1]!,
-                aBase, bBase, outBase,
-            ]);
-            this.submit('matmul:tiled16', MATMUL_SHADER, [
-                { binding: 0, resource: { buffer: a.buffer } }, { binding: 1, resource: { buffer: b.buffer } },
-                { binding: 2, resource: { buffer: out.buffer } }, { binding: 3, resource: params },
-            ], [Math.ceil(n / 16), Math.ceil(m / 16)]);
+            positionToIndex(ordinal, batchShape, batchIndex);
+            outLayout[3] = leadingOffset(batchIndex, outStride, batchRank);
+            aLayout[3] = leadingOffset(batchIndex, aStride, batchRank);
+            bLayout[3] = leadingOffset(batchIndex, bStride, batchRank);
+            this.matmulKernel(out, a, b, m, n, k, 1, outLayout, aLayout, bLayout);
         }
+    }
+
+    private matmulKernel(out: WebGPUStorage, a: WebGPUStorage, b: WebGPUStorage,
+        m: number, n: number, k: number, count: number,
+        outLayout: MatmulLayout, aLayout: MatmulLayout, bLayout: MatmulLayout): void {
+        const params = this.allocParams([m, n, k, count, ...outLayout, ...aLayout, ...bLayout], true);
+        const entries: GPUBindGroupEntry[] = [
+            { binding: 0, resource: { buffer: a.buffer } }, { binding: 1, resource: { buffer: b.buffer } },
+            { binding: 2, resource: { buffer: out.buffer } }, { binding: 3, resource: params },
+        ];
+        const [aRow, aCol, aBatch, aBase] = aLayout;
+        const [bRow, bCol, bBatch, bBase] = bLayout;
+        if (m <= GEMV_MAX_ROWS) {
+            if (bCol === 1 && (n > 1 || bRow !== 1)) {
+                this.submit('matmul:gemv:row', GEMV_ROW_MAJOR_SHADER, entries,
+                    [Math.ceil(n / GEMV_COLUMNS), 1, count]);
+                return;
+            }
+            const columnGroups = Math.ceil(n / GEMV_COL_MAJOR_COLUMNS);
+            if (bRow === 1 && columnGroups <= this.maxWorkgroupsPerDim) {
+                const vector = k % 4 === 0 && aCol === 1
+                    && aligned4(m > 1 ? aRow : 0, aBatch, aBase) && aligned4(bCol, bBatch, bBase);
+                this.submit(`matmul:gemv:col:${vector}`, gemvColMajorShader(vector), entries,
+                    [columnGroups, 1, count]);
+                return;
+            }
+        }
+        const vectorA = k % 4 === 0 && aCol === 1 && aligned4(aRow, aBatch, aBase);
+        const vectorB = n % 4 === 0 && bCol === 1 && aligned4(bRow, bBatch, bBase);
+        this.submit(`matmul:gemm:${vectorA}:${vectorB}`, matmulShader(vectorA, vectorB), entries,
+            [Math.ceil(n / MATMUL_TILE), Math.ceil(m / MATMUL_TILE), count]);
     }
 
     conv1d(outStorage: BackendStorage, outShape: Shape, outStride: Stride,
@@ -498,11 +662,13 @@ export class WebGpuBackend implements DeviceBackend {
         gradStorage: BackendStorage, _gradShape: Shape, gradStride: Stride, lr: number): void {
         if (!contiguous(shape, stride) || !contiguous(shape, gradStride)) throw new Error('WebGPU SGD requires contiguous tensors');
         const param = gpuStorage(paramStorage), grad = gpuStorage(gradStorage), size = product(shape);
-        const params = this.allocParams([size, floatBits(lr)]);
-        this.submit('sgd', SGD_SHADER, [
+        if (size === 0) return;
+        const vector = size % 4 === 0, units = vector ? size / 4 : size;
+        const params = this.allocParams([units, floatBits(lr)], true);
+        this.submit(`sgd:${vector}`, sgdShader(vector), [
             { binding: 0, resource: { buffer: param.buffer } }, { binding: 1, resource: { buffer: grad.buffer } },
             { binding: 2, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
     }
 
     sgdMomentum(paramStorage: BackendStorage, shape: Shape, stride: Stride,
@@ -512,11 +678,14 @@ export class WebGpuBackend implements DeviceBackend {
         if (!contiguous(shape, stride) || !contiguous(shape, gradStride) || !contiguous(shape, velocityStride))
             throw new Error('WebGPU SGD momentum requires contiguous tensors');
         const param = gpuStorage(paramStorage), grad = gpuStorage(gradStorage), velocity = gpuStorage(velocityStorage);
-        const size = product(shape), params = this.allocParams([size, floatBits(lr), floatBits(beta)]);
-        this.submit('sgdMomentum', SGD_MOMENTUM_SHADER, [
+        const size = product(shape);
+        if (size === 0) return;
+        const vector = size % 4 === 0, units = vector ? size / 4 : size;
+        const params = this.allocParams([units, floatBits(lr), floatBits(beta)], true);
+        this.submit(`sgdMomentum:${vector}`, sgdMomentumShader(vector), [
             { binding: 0, resource: { buffer: param.buffer } }, { binding: 1, resource: { buffer: grad.buffer } },
             { binding: 2, resource: { buffer: velocity.buffer } }, { binding: 3, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
     }
 
     adamw(paramStorage: BackendStorage, shape: Shape, stride: Stride,
@@ -531,18 +700,20 @@ export class WebGpuBackend implements DeviceBackend {
 
         const param = gpuStorage(paramStorage), grad = gpuStorage(gradStorage);
         const m = gpuStorage(mStorage), v = gpuStorage(vStorage), size = product(shape);
+        if (size === 0) return;
+        const vector = size % 4 === 0, units = vector ? size / 4 : size;
         const params = this.allocParams([
-            size, floatBits(lr), floatBits(beta1), floatBits(beta2),
+            units, floatBits(lr), floatBits(beta1), floatBits(beta2),
             floatBits(eps), floatBits(weightDecay),
             floatBits(1 - Math.pow(beta1, t)), floatBits(1 - Math.pow(beta2, t)),
-        ]);
-        this.submit('adamw', ADAMW_SHADER, [
+        ], true);
+        this.submit(`adamw:${vector}`, adamwShader(vector), [
             { binding: 0, resource: { buffer: param.buffer } },
             { binding: 1, resource: { buffer: grad.buffer } },
             { binding: 2, resource: { buffer: m.buffer } },
             { binding: 3, resource: { buffer: v.buffer } },
             { binding: 4, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ], this.dispatch1d(Math.ceil(units / WORKGROUP_SIZE)));
     }
 
     gather(outStorage: BackendStorage, outShape: Shape, outStride: Stride,
@@ -648,14 +819,16 @@ export class WebGpuBackend implements DeviceBackend {
         const size = product(outShape);
         if (size === 0) return;
         const aligned = contiguous(outShape, outStride) && contiguous(indiciesShape, indiciesStride) && contiguous(tableShape, tableStride);
-        if (aligned) {
-            const params = this.allocParams([size, features], true);
-            this.submit('embedding:contiguous', EMBEDDING_CONTIGUOUS_SHADER, [
+        const rows = size / features;
+        if (aligned && rows <= this.maxWorkgroupsPerDim) {
+            const vector = features % 4 === 0, units = vector ? features / 4 : features;
+            const params = this.allocParams([rows, units], true);
+            this.submit(`embedding:contiguous:${vector}`, embeddingContiguousShader(vector), [
                 { binding: 0, resource: { buffer: indicies.buffer } },
                 { binding: 1, resource: { buffer: table.buffer } },
                 { binding: 2, resource: { buffer: out.buffer } },
                 { binding: 3, resource: params },
-            ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+            ], [Math.ceil(units / EMBEDDING_COLUMNS), rows]);
             return;
         }
         const params = this.allocParams([
@@ -760,6 +933,22 @@ export class WebGpuBackend implements DeviceBackend {
         const output = gpuStorage(outStorage), input = gpuStorage(inputStorage);
         const gamma = gpuStorage(gammaStorage), beta = gpuStorage(betaStorage);
         const mean = gpuStorage(meanStorage), invStd = gpuStorage(invStdStorage);
+        if (features <= LAYERNORM_CACHED_FEATURES && contiguous(inShape, inStride) && contiguous(outShape, outStride)) {
+            const params = this.allocParams([
+                rows, features, floatBits(epsilon), 0,
+                gammaStride[0]!, betaStride[0]!, meanStride[0]!, invStdStride[0]!,
+            ], true);
+            this.submit('layernorm:contiguous', LAYERNORM_CONTIGUOUS_SHADER, [
+                { binding: 0, resource: { buffer: input.buffer } },
+                { binding: 1, resource: { buffer: gamma.buffer } },
+                { binding: 2, resource: { buffer: beta.buffer } },
+                { binding: 3, resource: { buffer: output.buffer } },
+                { binding: 4, resource: { buffer: mean.buffer } },
+                { binding: 5, resource: { buffer: invStd.buffer } },
+                { binding: 6, resource: params },
+            ], this.dispatch1d(rows));
+            return;
+        }
         const params = this.allocParams([
             rows, features, inShape.length, floatBits(epsilon),
             ...this.pad(outStride), ...this.pad(inShape), ...this.pad(inStride),
@@ -805,7 +994,21 @@ export class WebGpuBackend implements DeviceBackend {
         const gradBeta = gpuStorage(gradBetaStorage), gradOutput = gpuStorage(gradOutputStorage);
         const input = gpuStorage(inputStorage), gamma = gpuStorage(gammaStorage);
         const mean = gpuStorage(meanStorage), invStd = gpuStorage(invStdStorage);
-        if (rows > 0) {
+        const contiguousRows = contiguous(inShape, inStride) && contiguous(inShape, gradOutputStride);
+        if (rows > 0 && features <= LAYERNORM_CACHED_FEATURES && contiguousRows && contiguous(inShape, gradInputStride)) {
+            const inputParams = this.allocParams([
+                rows, features, 0, 0, gammaStride[0]!, 0, meanStride[0]!, invStdStride[0]!,
+            ], true);
+            this.submit('layernormBackward:input:contiguous', LAYERNORM_BACKWARD_INPUT_CONTIGUOUS_SHADER, [
+                { binding: 0, resource: { buffer: gradOutput.buffer } },
+                { binding: 1, resource: { buffer: input.buffer } },
+                { binding: 2, resource: { buffer: gamma.buffer } },
+                { binding: 3, resource: { buffer: mean.buffer } },
+                { binding: 4, resource: { buffer: invStd.buffer } },
+                { binding: 5, resource: { buffer: gradInput.buffer } },
+                { binding: 6, resource: inputParams },
+            ], this.dispatch1d(rows));
+        } else if (rows > 0) {
             const inputParams = this.allocParams([
                 rows, features, inShape.length, 0,
                 ...this.pad(gradInputStride), ...this.pad(inShape),
@@ -821,6 +1024,35 @@ export class WebGpuBackend implements DeviceBackend {
                 { binding: 5, resource: { buffer: gradInput.buffer } },
                 { binding: 6, resource: inputParams },
             ], this.dispatch1d(rows));
+        }
+
+        const columnBlocks = Math.ceil(features / WORKGROUP_SIZE);
+        if (contiguousRows && rows >= 256 && features >= 32 && columnBlocks <= this.maxWorkgroupsPerDim) {
+            const chunkRows = Math.max(LAYERNORM_PARAMS_CHUNK_ROWS, Math.ceil(rows / this.maxWorkgroupsPerDim));
+            const chunks = Math.ceil(rows / chunkRows);
+            const partial = this.empty(2 * chunks * features);
+            const partialParams = this.allocParams([
+                rows, features, chunkRows, chunks, 0, 0, meanStride[0]!, invStdStride[0]!,
+            ], true);
+            this.submit('layernormBackward:params:partial', LAYERNORM_BACKWARD_PARAMS_PARTIAL_SHADER, [
+                { binding: 0, resource: { buffer: gradOutput.buffer } },
+                { binding: 1, resource: { buffer: input.buffer } },
+                { binding: 2, resource: { buffer: mean.buffer } },
+                { binding: 3, resource: { buffer: invStd.buffer } },
+                { binding: 4, resource: { buffer: partial.buffer } },
+                { binding: 5, resource: partialParams },
+            ], [columnBlocks, chunks]);
+            const finalizeParams = this.allocParams([
+                rows, features, chunkRows, chunks, gradGammaStride[0]!, gradBetaStride[0]!, 0, 0,
+            ], true);
+            this.submit('layernormBackward:params:finalize', LAYERNORM_BACKWARD_PARAMS_FINALIZE_SHADER, [
+                { binding: 0, resource: { buffer: partial.buffer } },
+                { binding: 1, resource: { buffer: gradGamma.buffer } },
+                { binding: 2, resource: { buffer: gradBeta.buffer } },
+                { binding: 3, resource: finalizeParams },
+            ], this.dispatch1d(columnBlocks));
+            this.release(partial);
+            return;
         }
 
         const paramParams = this.allocParams([
@@ -853,6 +1085,16 @@ export class WebGpuBackend implements DeviceBackend {
         if (rows === 0) return;
 
         const out = gpuStorage(outStorage), input = gpuStorage(inputStorage);
+        if (dim === inShape.length - 1 && contiguous(inShape, inStride) && contiguous(outShape, outStride)) {
+            const vector = dimSize % 4 === 0;
+            const params = this.allocParams([rows, vector ? dimSize / 4 : dimSize], true);
+            this.submit(`${operation}:contiguous:${vector}`, softmaxContiguousShader(logarithmic, vector), [
+                { binding: 0, resource: { buffer: input.buffer } },
+                { binding: 1, resource: { buffer: out.buffer } },
+                { binding: 2, resource: params },
+            ], this.dispatch1d(rows));
+            return;
+        }
         const params = this.allocParams([
             rows, dimSize, inShape.length, dim,
             ...this.pad(inShape), ...this.pad(outStride), ...this.pad(inStride),
@@ -891,6 +1133,17 @@ export class WebGpuBackend implements DeviceBackend {
 
         const gradInput = gpuStorage(gradInputStorage), gradOutput = gpuStorage(gradOutputStorage);
         const out = gpuStorage(outStorage);
+        if (dim === outShape.length - 1 && contiguous(outShape, outStride)
+            && contiguous(outShape, gradInputStride) && contiguous(outShape, gradOutputStride)) {
+            const params = this.allocParams([rows, dimSize], true);
+            this.submit(`${operation}:contiguous`, softmaxBackwardContiguousShader(logarithmic), [
+                { binding: 0, resource: { buffer: gradOutput.buffer } },
+                { binding: 1, resource: { buffer: out.buffer } },
+                { binding: 2, resource: { buffer: gradInput.buffer } },
+                { binding: 3, resource: params },
+            ], this.dispatch1d(rows));
+            return;
+        }
         const params = this.allocParams([
             rows, dimSize, outShape.length, dim,
             ...this.pad(outShape), ...this.pad(gradInputStride),
@@ -953,18 +1206,26 @@ export class WebGpuBackend implements DeviceBackend {
 
         const out = gpuStorage(outStorage), input = gpuStorage(inputStorage);
         const sin = gpuStorage(sinStorage), cos = gpuStorage(cosStorage);
-        const params = this.allocParams([
-            size, inShape.length, features, half, offset,
-            ...this.pad(inShape), ...this.pad(outStride), ...this.pad(inStride),
-            sinStride[0]!, sinStride[1]!, cosStride[0]!, cosStride[1]!,
-        ]);
-        this.submit(backward ? 'ropeBackward' : 'rope', ropeShader(backward), [
+        const pairs = size / 2, trig = [sinStride[0]!, sinStride[1]!, cosStride[0]!, cosStride[1]!];
+        const entries: GPUBindGroupEntry[] = [
             { binding: 0, resource: { buffer: input.buffer } },
             { binding: 1, resource: { buffer: sin.buffer } },
             { binding: 2, resource: { buffer: cos.buffer } },
             { binding: 3, resource: { buffer: out.buffer } },
-            { binding: 4, resource: params },
-        ], this.dispatch1d(Math.ceil(size / WORKGROUP_SIZE)));
+        ];
+        const key = backward ? 'ropeBackward' : 'rope';
+        if (contiguous(inShape, inStride) && contiguous(outShape, outStride)) {
+            entries.push({ binding: 4, resource: this.allocParams([pairs, half, sequence, offset, ...trig], true) });
+            this.submit(`${key}:contiguous`, ropeContiguousShader(backward), entries,
+                this.dispatch1d(Math.ceil(pairs / WORKGROUP_SIZE)));
+            return;
+        }
+        const pairShape = [...inShape.slice(0, -1), half];
+        entries.push({ binding: 4, resource: this.allocParams([
+            pairs, inShape.length, half, offset,
+            ...this.pad(pairShape), ...this.pad(outStride), ...this.pad(inStride), ...trig,
+        ]) });
+        this.submit(key, ropeShader(backward), entries, this.dispatch1d(Math.ceil(pairs / WORKGROUP_SIZE)));
     }
 
     rope(out: BackendStorage, outShape: Shape, outStride: Stride,
@@ -1053,20 +1314,63 @@ export class WebGpuBackend implements DeviceBackend {
         const out = gpuStorage(outStorage), lse = gpuStorage(lseStorage);
         const query = gpuStorage(queryStorage), key = gpuStorage(keyStorage);
         const value = gpuStorage(valueStorage);
-        const params = this.allocParams([
-            batches, heads, time, headDim, floatBits(scale), Number(causal),
-            ...outStride, ...lseStride, ...queryStride, ...keyStride, ...valueStride,
-            kvLen, offset,
-        ]);
-        const workgroups = batches * heads * Math.ceil(time / ATTENTION_TILE);
-        this.submit(`attention:${headDim}`, attentionShader(headDim), [
+        const inputs: GPUBindGroupEntry[] = [
             { binding: 0, resource: { buffer: query.buffer } },
             { binding: 1, resource: { buffer: key.buffer } },
             { binding: 2, resource: { buffer: value.buffer } },
-            { binding: 3, resource: { buffer: out.buffer } },
-            { binding: 4, resource: { buffer: lse.buffer } },
-            { binding: 5, resource: params },
-        ], this.dispatch1d(workgroups));
+        ];
+        const strides = [
+            ...outStride, lseStride[0]!, lseStride[1]!, lseStride[2]!, 0,
+            ...queryStride, ...keyStride, ...valueStride,
+        ];
+
+        if (time > 1) {
+            const params = this.allocParams([
+                batches, heads, time, kvLen, floatBits(scale), Number(causal), offset, 1,
+                ...strides, 0, 0, 0, 0,
+            ], true);
+            const workgroups = batches * heads * Math.ceil(time / attentionForwardRows(headDim));
+            this.submit(`attention:${headDim}`, attentionShader(headDim), [
+                ...inputs,
+                { binding: 3, resource: { buffer: out.buffer } },
+                { binding: 4, resource: { buffer: lse.buffer } },
+                { binding: 5, resource: params },
+            ], this.dispatch1d(workgroups));
+            return;
+        }
+
+        // A causal single query at position `offset` sees keys [0, offset].
+        const visible = causal ? Math.min(kvLen, offset + 1) : kvLen;
+        const splits = Math.min(ATTENTION_DECODE_MAX_SPLITS,
+            Math.max(1, Math.ceil(visible / ATTENTION_DECODE_KEYS_PER_SPLIT)));
+        const chunk = Math.ceil(visible / splits);
+        const params = this.allocParams([
+            batches, heads, 1, visible, floatBits(scale), Number(causal), offset, splits,
+            ...strides, chunk, 0, 0, 0,
+        ], true);
+        const rows = batches * heads;
+        if (splits === 1) {
+            this.submit(`attention:decode:${headDim}`, attentionDecodeShader(headDim, false), [
+                ...inputs,
+                { binding: 3, resource: { buffer: out.buffer } },
+                { binding: 4, resource: { buffer: lse.buffer } },
+                { binding: 5, resource: params },
+            ], this.dispatch1d(rows));
+            return;
+        }
+        const scratch = this.empty(rows * splits * (headDim + 2));
+        this.submit(`attention:decode:split:${headDim}`, attentionDecodeShader(headDim, true), [
+            ...inputs,
+            { binding: 3, resource: { buffer: scratch.buffer } },
+            { binding: 4, resource: params },
+        ], this.dispatch1d(rows * splits));
+        this.submit(`attention:decode:combine:${headDim}`, attentionDecodeCombineShader(headDim), [
+            { binding: 0, resource: { buffer: scratch.buffer } },
+            { binding: 1, resource: { buffer: out.buffer } },
+            { binding: 2, resource: { buffer: lse.buffer } },
+            { binding: 3, resource: params },
+        ], this.dispatch1d(rows));
+        this.release(scratch);
     }
 
     writeTimeSlice(
@@ -1081,18 +1385,27 @@ export class WebGpuBackend implements DeviceBackend {
         if (!Number.isInteger(offset) || offset < 0 || offset + span > dstShape[2]!)
             throw new Error('writeTimeSlice offset is outside the destination');
         if (span === 0) return;
+        if (batch === 0 || heads === 0 || dim === 0) return;
         const dst = gpuStorage(dstStorage);
         const src = gpuStorage(srcStorage);
-        const params = this.allocParams([
-            batch, heads, span, dim, offset,
-            ...srcStride, ...dstStride,
-        ]);
-        const count = batch * heads * span * dim;
-        this.submit('write-time-slice', WRITE_TIME_SLICE_SHADER, [
-            { binding: 0, resource: { buffer: src.buffer } },
-            { binding: 1, resource: { buffer: dst.buffer } },
-            { binding: 2, resource: params },
-        ], this.dispatch1d(Math.ceil(count / 64)));
+        const vector = dim % 4 === 0 && srcStride[3] === 1 && dstStride[3] === 1
+            && aligned4(srcStride[0]!, srcStride[1]!, srcStride[2]!, dstStride[0]!, dstStride[1]!, dstStride[2]!);
+        const features = vector ? dim / 4 : dim;
+        const groups = Math.ceil(features / WRITE_TIME_SLICE_WORKGROUP);
+        const rows = batch * heads;
+        const limit = this.maxWorkgroupsPerDim;
+        for (let timeBase = 0; timeBase < span; timeBase += limit) {
+            for (let rowBase = 0; rowBase < rows; rowBase += limit) {
+                const params = this.allocParams([
+                    heads, features, offset, 0, ...srcStride, ...dstStride, timeBase, rowBase, 0, 0,
+                ], true);
+                this.submit(`write-time-slice:${vector}`, writeTimeSliceShader(vector), [
+                    { binding: 0, resource: { buffer: src.buffer } },
+                    { binding: 1, resource: { buffer: dst.buffer } },
+                    { binding: 2, resource: params },
+                ], [groups, Math.min(limit, span - timeBase), Math.min(limit, rows - rowBase)]);
+            }
+        }
     }
 
     attentionBackward(
@@ -1119,29 +1432,33 @@ export class WebGpuBackend implements DeviceBackend {
         const query = gpuStorage(queryStorage), key = gpuStorage(keyStorage);
         const value = gpuStorage(valueStorage), out = gpuStorage(outStorage);
         const lse = gpuStorage(lseStorage);
-        const workgroups = batches * heads * Math.ceil(time / ATTENTION_TILE);
-        const queryParams = this.allocParams([
-            batches, heads, time, headDim, floatBits(scale), Number(causal),
-            ...gradQueryStride, ...gradOutStride, ...queryStride, ...keyStride,
-            ...valueStride, ...outStride, ...lseStride,
-        ]);
+        const params = this.allocParams([
+            batches, heads, time, 0, floatBits(scale), Number(causal), 0, 0,
+            ...gradQueryStride, ...gradKeyStride, ...gradValueStride, ...gradOutStride,
+            ...queryStride, ...keyStride, ...valueStride, ...outStride,
+            lseStride[0]!, lseStride[1]!, lseStride[2]!, 0,
+        ], true);
+
+        const rows = batches * heads * time;
+        const delta = this.empty(rows);
+        this.submit(`attentionBackward:delta:${headDim}`, attentionDeltaShader(headDim), [
+            { binding: 0, resource: { buffer: out.buffer } },
+            { binding: 1, resource: { buffer: gradOut.buffer } },
+            { binding: 2, resource: { buffer: delta.buffer } },
+            { binding: 3, resource: params },
+        ], this.dispatch1d(Math.ceil(rows / 4)));
+
         this.submit(`attentionBackward:query:${headDim}`, attentionBackwardQueryShader(headDim), [
             { binding: 0, resource: { buffer: gradQuery.buffer } },
             { binding: 1, resource: { buffer: gradOut.buffer } },
             { binding: 2, resource: { buffer: query.buffer } },
             { binding: 3, resource: { buffer: key.buffer } },
             { binding: 4, resource: { buffer: value.buffer } },
-            { binding: 5, resource: { buffer: out.buffer } },
-            { binding: 6, resource: { buffer: lse.buffer } },
-            { binding: 7, resource: queryParams },
-        ], this.dispatch1d(workgroups));
+            { binding: 5, resource: { buffer: lse.buffer } },
+            { binding: 6, resource: { buffer: delta.buffer } },
+            { binding: 7, resource: params },
+        ], this.dispatch1d(batches * heads * Math.ceil(time / attentionBackwardQueryRows(headDim))));
 
-        const keyValueParams = this.allocParams([
-            batches, heads, time, headDim,
-            floatBits(scale), Number(causal), 0, 0,
-            ...gradKeyStride, ...gradValueStride, ...gradOutStride, ...queryStride,
-            ...keyStride, ...valueStride, ...outStride, ...lseStride, 0,
-        ], true);
         this.submit(`attentionBackward:keyValue:${headDim}`, attentionBackwardKeyValueShader(headDim), [
             { binding: 0, resource: { buffer: gradKey.buffer } },
             { binding: 1, resource: { buffer: gradValue.buffer } },
@@ -1149,10 +1466,11 @@ export class WebGpuBackend implements DeviceBackend {
             { binding: 3, resource: { buffer: query.buffer } },
             { binding: 4, resource: { buffer: key.buffer } },
             { binding: 5, resource: { buffer: value.buffer } },
-            { binding: 6, resource: { buffer: out.buffer } },
-            { binding: 7, resource: { buffer: lse.buffer } },
-            { binding: 8, resource: keyValueParams },
-        ], this.dispatch1d(workgroups));
+            { binding: 6, resource: { buffer: lse.buffer } },
+            { binding: 7, resource: { buffer: delta.buffer } },
+            { binding: 8, resource: params },
+        ], this.dispatch1d(batches * heads * Math.ceil(time / attentionBackwardKeyColumns(headDim))));
+        this.release(delta);
     }
 }
 
