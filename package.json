@@ -1,6 +1,6 @@
 {
   "name": "tengear",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TypeScript tensor library with a native CPU addon, optional CUDA, and WebGPU.",
   "type": "module",
   "main": "./dist/index.js",
