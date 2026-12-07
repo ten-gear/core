@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-// tsgrad::cuda::matmul is the device side of tsgrad::matmul in src/cpu/matmul.cpp.
+// tengear::cuda::matmul is the device side of tengear::matmul in src/cpu/matmul.cpp.
 // addon.cc does not call this directly.
 //
 // Leading dimensions are a batch: out[..., M, N] = a[..., M, K] @ b[..., K, N].
@@ -25,7 +25,7 @@
 //   cublas or matmul_kernel on View::data
 //   Context::checkLastError()
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 
 __global__ void matmul_kernel(float* out, int32_t out_stride_m, int32_t out_stride_n,
     const float* a, int32_t a_stride_m, int32_t a_stride_k,
@@ -362,4 +362,4 @@ void matmul(const View& out, const View& a, const View& b) {
     ctx.checkLastError();
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

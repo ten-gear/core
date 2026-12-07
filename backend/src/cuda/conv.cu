@@ -1,11 +1,11 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <format>
 #include <cuda_runtime.h>
 #include <span>
 
-// tsgrad::cuda::conv1d / conv2d are the device side of tsgrad::conv1d and
-// tsgrad::conv2d in src/cpu/conv.cpp. addon.cc does not call these directly.
+// tengear::cuda::conv1d / conv2d are the device side of tengear::conv1d and
+// tengear::conv2d in src/cpu/conv.cpp. addon.cc does not call these directly.
 //
 // conv1d: out [batch, outChannels, outWidth], input [batch, inChannels, width],
 // weight [outChannels, inChannels, kWidth].
@@ -18,7 +18,7 @@
 //   conv*_kernel<<<grid, block, 0, stream>>> on View::data
 //   Context::checkLastError()
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 
 __global__ void conv1d_kernel(
     float* out, int32_t out_stride_b, int32_t out_stride_c, int32_t out_stride_w,
@@ -178,4 +178,4 @@ void conv2d(const View& out, const View& input, const View& weight, bool reverse
     ctx.checkLastError();
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

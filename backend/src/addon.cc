@@ -1,9 +1,9 @@
-#include "tsgrad/ops.h"
-#include "tsgrad/storage.h"
+#include "tengear/ops.h"
+#include "tengear/storage.h"
 
 #include <napi.h>
 
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
 #include <cuda_runtime.h>
 #endif
 
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-// Turns one JavaScript call into a tsgrad::View and calls the C++ function.
+// Turns one JavaScript call into a tengear::View and calls the C++ function.
 // Kernel math stays in the .cpp and .cu files.
 
 namespace {
@@ -52,11 +52,11 @@ int32_t read_i32_value(Napi::Env env, const Napi::Value& element, const char* na
 class StorageWrap : public Napi::ObjectWrap<StorageWrap> {
 public:
     static Napi::Object Init(Napi::Env env, Napi::Object exports);
-    static tsgrad::Storage& require(Napi::Env env, const Napi::Value& value, const char* name);
+    static tengear::Storage& require(Napi::Env env, const Napi::Value& value, const char* name);
 
     StorageWrap(const Napi::CallbackInfo& info);
     ~StorageWrap();
-    std::shared_ptr<tsgrad::Storage> storage;
+    std::shared_ptr<tengear::Storage> storage;
 
 private:
     void account(Napi::Env env);
@@ -104,9 +104,9 @@ void StorageWrap::recycle(Napi::Env env) {
 
 Napi::Value Synchronize(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     try {
-        tsgrad::cuda::Context::get().synchronize();
+        tengear::cuda::Context::get().synchronize();
     } catch (const std::exception& ex) {
         throw Napi::Error::New(env, ex.what());
     }
@@ -116,7 +116,7 @@ Napi::Value Synchronize(const Napi::CallbackInfo& info) {
 
 Napi::Value BackendInfo(const Napi::CallbackInfo& info) {
     Napi::Object result = Napi::Object::New(info.Env());
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     int count = 0;
     const cudaError_t err = cudaGetDeviceCount(&count);
     result.Set("kind", "cuda");
@@ -144,7 +144,7 @@ Napi::Object StorageWrap::Init(Napi::Env env, Napi::Object exports) {
     return exports;
 }
 
-tsgrad::Storage& StorageWrap::require(Napi::Env env, const Napi::Value& value, const char* name) {
+tengear::Storage& StorageWrap::require(Napi::Env env, const Napi::Value& value, const char* name) {
     if (!value.IsObject() || !value.As<Napi::Object>().InstanceOf(constructor.Value())) {
         throw Napi::TypeError::New(env, std::string(name) + " must be a NativeStorage");
     }
@@ -176,7 +176,7 @@ Napi::Value StorageWrap::Alloc(const Napi::CallbackInfo& info) {
     try {
         Napi::Object obj = constructor.New({});
         StorageWrap* wrap = Unwrap(obj);
-        wrap->storage = std::make_shared<tsgrad::Storage>(numel, true, fill);
+        wrap->storage = std::make_shared<tengear::Storage>(numel, true, fill);
         wrap->owners = 1;
         wrap->account(env);
         return obj;
@@ -201,7 +201,7 @@ Napi::Value StorageWrap::Empty(const Napi::CallbackInfo& info) {
     try {
         Napi::Object obj = constructor.New({});
         StorageWrap* wrap = Unwrap(obj);
-        wrap->storage = std::make_shared<tsgrad::Storage>(numel, false, 0.0F);
+        wrap->storage = std::make_shared<tengear::Storage>(numel, false, 0.0F);
         wrap->owners = 1;
         wrap->account(env);
         return obj;
@@ -243,7 +243,7 @@ Napi::Value StorageWrap::Fill(const Napi::CallbackInfo& info) {
     if (info.Length() != 2 || !info[1].IsNumber()) {
         throw Napi::TypeError::New(env, "fill expects (storage, value)");
     }
-    tsgrad::Storage& storage = require(env, info[0], "storage");
+    tengear::Storage& storage = require(env, info[0], "storage");
     try {
         storage.fill(info[1].As<Napi::Number>().FloatValue());
     } catch (const std::exception& ex) {
@@ -257,7 +257,7 @@ Napi::Value StorageWrap::CopyToHost(const Napi::CallbackInfo& info) {
     if (info.Length() != 1) {
         throw Napi::TypeError::New(env, "copyToHost expects (storage)");
     }
-    tsgrad::Storage& storage = require(env, info[0], "storage");
+    tengear::Storage& storage = require(env, info[0], "storage");
     Napi::Float32Array out = Napi::Float32Array::New(env, storage.numel());
     try {
         storage.copy_to_host(out.Data());
@@ -272,7 +272,7 @@ Napi::Value StorageWrap::CopyFromHost(const Napi::CallbackInfo& info) {
     if (info.Length() != 2) {
         throw Napi::TypeError::New(env, "copyFromHost expects (storage, values)");
     }
-    tsgrad::Storage& storage = require(env, info[0], "storage");
+    tengear::Storage& storage = require(env, info[0], "storage");
     if (!info[1].IsTypedArray() ||
         info[1].As<Napi::TypedArray>().TypedArrayType() != napi_float32_array) {
         throw Napi::TypeError::New(env, "values must be a Float32Array");
@@ -293,8 +293,8 @@ const int32_t* data_or_null(const std::vector<int32_t>& values) {
     return values.empty() ? nullptr : values.data();
 }
 
-tsgrad::View make_view(Napi::Env env, const Napi::Value& storage, const std::vector<int32_t>& shape, const std::vector<int32_t>& stride, const char* name) {
-    return tsgrad::View{
+tengear::View make_view(Napi::Env env, const Napi::Value& storage, const std::vector<int32_t>& shape, const std::vector<int32_t>& stride, const char* name) {
+    return tengear::View{
         StorageWrap::require(env, storage, name).data(),
         data_or_null(shape),
         data_or_null(stride),
@@ -308,12 +308,12 @@ void check_rank(Napi::Env env, const std::vector<int32_t>& shape, const std::vec
     }
 }
 
-using MapFn = void (*)(const tsgrad::View&, const tsgrad::View&);
-using ZipFn = void (*)(const tsgrad::View&, const tsgrad::View&, const tsgrad::View&);
-using ReduceFn = void (*)(const tsgrad::View&, const tsgrad::View&, int32_t);
-using ConvFn = void (*)(const tsgrad::View&, const tsgrad::View&, const tsgrad::View&, bool);
-using SoftmaxBackwardFn = void (*)(const tsgrad::View&, const tsgrad::View&, const tsgrad::View&, int32_t);
-using RopeFn = void (*)(const tsgrad::View&, const tsgrad::View&, const tsgrad::View&, const tsgrad::View&, int32_t);
+using MapFn = void (*)(const tengear::View&, const tengear::View&);
+using ZipFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&);
+using ReduceFn = void (*)(const tengear::View&, const tengear::View&, int32_t);
+using ConvFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, bool);
+using SoftmaxBackwardFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, int32_t);
+using RopeFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, const tengear::View&, int32_t);
 
 template <typename Fn>
 void call_native(Napi::Env env, Fn&& fn) {
@@ -338,8 +338,8 @@ Napi::Value bind_map(const Napi::CallbackInfo& info, MapFn fn) {
     check_rank(env, out_shape, out_stride, "out");
     check_rank(env, in_shape, in_stride, "input");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View in = make_view(env, info[3], in_shape, in_stride, "input");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View in = make_view(env, info[3], in_shape, in_stride, "input");
     call_native(env, [&](){ fn(out, in); });
     return env.Undefined();
 }
@@ -359,9 +359,9 @@ Napi::Value bind_zip(const Napi::CallbackInfo& info, ZipFn fn) {
     check_rank(env, a_shape, a_stride, "a");
     check_rank(env, b_shape, b_stride, "b");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View a = make_view(env, info[3], a_shape, a_stride, "a");
-    tsgrad::View b = make_view(env, info[6], b_shape, b_stride, "b");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View a = make_view(env, info[3], a_shape, a_stride, "a");
+    tengear::View b = make_view(env, info[6], b_shape, b_stride, "b");
     call_native(env, [&](){ fn(out, a, b); });
     return env.Undefined();
 }
@@ -382,8 +382,8 @@ Napi::Value bind_reduce(const Napi::CallbackInfo& info, ReduceFn fn) {
     }
     int32_t dim = info[6].As<Napi::Number>().Int32Value();
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View in = make_view(env, info[3], in_shape, in_stride, "input");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View in = make_view(env, info[3], in_shape, in_stride, "input");
     call_native(env, [&](){ fn(out, in, dim); });
     return env.Undefined();
 }
@@ -425,9 +425,9 @@ Napi::Value bind_conv(const Napi::CallbackInfo& info, ConvFn fn) {
     }
     bool reverse = info[9].As<Napi::Boolean>().Value();
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View input = make_view(env, info[3], in_shape, in_stride, "input");
-    tsgrad::View weight = make_view(env, info[6], weight_shape, weight_stride, "weight");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View input = make_view(env, info[3], in_shape, in_stride, "input");
+    tengear::View weight = make_view(env, info[6], weight_shape, weight_stride, "weight");
     call_native(env, [&](){ fn(out, input, weight, reverse); });
     return env.Undefined();
 }
@@ -447,9 +447,9 @@ Napi::Value bind_sgd(const Napi::CallbackInfo& info) {
         throw Napi::TypeError::New(env, "lr must be a number");
     }
     float lr = info[6].As<Napi::Number>().FloatValue();
-    tsgrad::View param = make_view(env, info[0], shape, stride, "param");
-    tsgrad::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
-    call_native(env, [&](){ tsgrad::sgd(param, grad, lr); });
+    tengear::View param = make_view(env, info[0], shape, stride, "param");
+    tengear::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
+    call_native(env, [&](){ tengear::sgd(param, grad, lr); });
     return env.Undefined();
 }
 
@@ -472,10 +472,10 @@ Napi::Value bind_sgd_momentum(const Napi::CallbackInfo& info) {
     }
     float lr = info[9].As<Napi::Number>().FloatValue();
     float beta = info[10].As<Napi::Number>().FloatValue();
-    tsgrad::View param = make_view(env, info[0], shape, stride, "param");
-    tsgrad::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
-    tsgrad::View velocity = make_view(env, info[6], velocity_shape, velocity_stride, "velocity");
-    call_native(env, [&](){ tsgrad::sgd_momentum(param, grad, velocity, lr, beta); });
+    tengear::View param = make_view(env, info[0], shape, stride, "param");
+    tengear::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
+    tengear::View velocity = make_view(env, info[6], velocity_shape, velocity_stride, "velocity");
+    call_native(env, [&](){ tengear::sgd_momentum(param, grad, velocity, lr, beta); });
     return env.Undefined();
 }
 
@@ -504,12 +504,12 @@ Napi::Value bind_adamw(const Napi::CallbackInfo& info) {
     if (step < 1)
         throw Napi::RangeError::New(env, "AdamW t must be at least 1");
 
-    tsgrad::View param = make_view(env, info[0], shape, stride, "param");
-    tsgrad::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
-    tsgrad::View m = make_view(env, info[6], m_shape, m_stride, "m");
-    tsgrad::View v = make_view(env, info[9], v_shape, v_stride, "v");
+    tengear::View param = make_view(env, info[0], shape, stride, "param");
+    tengear::View grad = make_view(env, info[3], grad_shape, grad_stride, "grad");
+    tengear::View m = make_view(env, info[6], m_shape, m_stride, "m");
+    tengear::View v = make_view(env, info[9], v_shape, v_stride, "v");
     call_native(env, [&](){
-        tsgrad::adamw(param, grad, m, v,
+        tengear::adamw(param, grad, m, v,
             info[12].As<Napi::Number>().FloatValue(),
             info[13].As<Napi::Number>().FloatValue(),
             info[14].As<Napi::Number>().FloatValue(),
@@ -538,11 +538,11 @@ Napi::Value bind_gather(const Napi::CallbackInfo& info){
     check_rank(env, indicies_shape, indicies_stride, "indicies");
     check_rank(env, values_shape, values_stride, "values");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
-    tsgrad::View values = make_view(env, info[6], values_shape, values_stride, "values");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
+    tengear::View values = make_view(env, info[6], values_shape, values_stride, "values");
     
-    call_native(env, [&](){ tsgrad::gather(out, indicies, values, dim); });
+    call_native(env, [&](){ tengear::gather(out, indicies, values, dim); });
     return env.Undefined();
 }
 
@@ -564,11 +564,11 @@ Napi::Value bind_scatter(const Napi::CallbackInfo& info){
     check_rank(env, indicies_shape, indicies_stride, "indicies");
     check_rank(env, grad_shape, grad_stride, "grad");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
-    tsgrad::View grad = make_view(env, info[6], grad_shape, grad_stride, "grad");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
+    tengear::View grad = make_view(env, info[6], grad_shape, grad_stride, "grad");
 
-    call_native(env, [&](){ tsgrad::scatter(out, indicies, grad, dim); });
+    call_native(env, [&](){ tengear::scatter(out, indicies, grad, dim); });
     return env.Undefined();
 }
 
@@ -590,11 +590,11 @@ Napi::Value bind_embedding(const Napi::CallbackInfo& info){
     check_rank(env, indicies_shape, indicies_stride, "indicies");
     check_rank(env, table_shape, table_stride, "table");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
-    tsgrad::View table = make_view(env, info[6], table_shape, table_stride, "table");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
+    tengear::View table = make_view(env, info[6], table_shape, table_stride, "table");
 
-    call_native(env, [&](){ tsgrad::embedding(out, indicies, table, features); });
+    call_native(env, [&](){ tengear::embedding(out, indicies, table, features); });
     return env.Undefined();
 }
 
@@ -616,11 +616,11 @@ Napi::Value bind_embedding_backward(const Napi::CallbackInfo& info){
     check_rank(env, indicies_shape, indicies_stride, "indicies");
     check_rank(env, grad_shape, grad_stride, "grad");
 
-    tsgrad::View table = make_view(env, info[0], table_shape, table_stride, "table");
-    tsgrad::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
-    tsgrad::View grad = make_view(env, info[6], grad_shape, grad_stride, "grad");
+    tengear::View table = make_view(env, info[0], table_shape, table_stride, "table");
+    tengear::View indicies = make_view(env, info[3], indicies_shape, indicies_stride, "indicies");
+    tengear::View grad = make_view(env, info[6], grad_shape, grad_stride, "grad");
 
-    call_native(env, [&](){ tsgrad::embedding_backward(table, indicies, grad, features); });
+    call_native(env, [&](){ tengear::embedding_backward(table, indicies, grad, features); });
     return env.Undefined();
 }
 
@@ -652,15 +652,15 @@ Napi::Value bind_layernorm(const Napi::CallbackInfo& info) {
     check_rank(env, inv_std_shape, inv_std_stride, "invStd");
     if (!info[18].IsNumber()) throw Napi::TypeError::New(env, "epsilon must be a number");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View input = make_view(env, info[3], in_shape, in_stride, "input");
-    tsgrad::View gamma = make_view(env, info[6], gamma_shape, gamma_stride, "gamma");
-    tsgrad::View beta = make_view(env, info[9], beta_shape, beta_stride, "beta");
-    tsgrad::View mean = make_view(env, info[12], mean_shape, mean_stride, "mean");
-    tsgrad::View inv_std = make_view(env, info[15], inv_std_shape, inv_std_stride, "invStd");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View input = make_view(env, info[3], in_shape, in_stride, "input");
+    tengear::View gamma = make_view(env, info[6], gamma_shape, gamma_stride, "gamma");
+    tengear::View beta = make_view(env, info[9], beta_shape, beta_stride, "beta");
+    tengear::View mean = make_view(env, info[12], mean_shape, mean_stride, "mean");
+    tengear::View inv_std = make_view(env, info[15], inv_std_shape, inv_std_stride, "invStd");
     const float epsilon = info[18].As<Napi::Number>().FloatValue();
 
-    call_native(env, [&](){ tsgrad::layernorm(out, input, gamma, beta, mean, inv_std, epsilon); });
+    call_native(env, [&](){ tengear::layernorm(out, input, gamma, beta, mean, inv_std, epsilon); });
     return env.Undefined();
 }
 
@@ -697,17 +697,17 @@ Napi::Value bind_layernorm_backward(const Napi::CallbackInfo& info) {
     check_rank(env, mean_shape, mean_stride, "mean");
     check_rank(env, inv_std_shape, inv_std_stride, "invStd");
 
-    tsgrad::View grad_in = make_view(env, info[0], grad_in_shape, grad_in_stride, "gradIn");
-    tsgrad::View grad_gamma = make_view(env, info[3], grad_gamma_shape, grad_gamma_stride, "gradGamma");
-    tsgrad::View grad_beta = make_view(env, info[6], grad_beta_shape, grad_beta_stride, "gradBeta");
-    tsgrad::View grad_out = make_view(env, info[9], grad_out_shape, grad_out_stride, "gradOut");
-    tsgrad::View input = make_view(env, info[12], in_shape, in_stride, "input");
-    tsgrad::View gamma = make_view(env, info[15], gamma_shape, gamma_stride, "gamma");
-    tsgrad::View mean = make_view(env, info[18], mean_shape, mean_stride, "mean");
-    tsgrad::View inv_std = make_view(env, info[21], inv_std_shape, inv_std_stride, "invStd");
+    tengear::View grad_in = make_view(env, info[0], grad_in_shape, grad_in_stride, "gradIn");
+    tengear::View grad_gamma = make_view(env, info[3], grad_gamma_shape, grad_gamma_stride, "gradGamma");
+    tengear::View grad_beta = make_view(env, info[6], grad_beta_shape, grad_beta_stride, "gradBeta");
+    tengear::View grad_out = make_view(env, info[9], grad_out_shape, grad_out_stride, "gradOut");
+    tengear::View input = make_view(env, info[12], in_shape, in_stride, "input");
+    tengear::View gamma = make_view(env, info[15], gamma_shape, gamma_stride, "gamma");
+    tengear::View mean = make_view(env, info[18], mean_shape, mean_stride, "mean");
+    tengear::View inv_std = make_view(env, info[21], inv_std_shape, inv_std_stride, "invStd");
 
     call_native(env, [&](){
-        tsgrad::layernorm_backward(
+        tengear::layernorm_backward(
             grad_in, grad_gamma, grad_beta, grad_out, input, gamma, mean, inv_std);
     });
     return env.Undefined();
@@ -732,9 +732,9 @@ Napi::Value bind_softmax_backward(
     check_rank(env, grad_out_shape, grad_out_stride, "gradOut");
     check_rank(env, out_shape, out_stride, "out");
 
-    tsgrad::View grad_in = make_view(env, info[0], grad_in_shape, grad_in_stride, "gradIn");
-    tsgrad::View grad_out = make_view(env, info[3], grad_out_shape, grad_out_stride, "gradOut");
-    tsgrad::View out = make_view(env, info[6], out_shape, out_stride, "out");
+    tengear::View grad_in = make_view(env, info[0], grad_in_shape, grad_in_stride, "gradIn");
+    tengear::View grad_out = make_view(env, info[3], grad_out_shape, grad_out_stride, "gradOut");
+    tengear::View out = make_view(env, info[6], out_shape, out_stride, "out");
     call_native(env, [&](){ fn(grad_in, grad_out, out, dim); });
     return env.Undefined();
 }
@@ -767,10 +767,10 @@ Napi::Value bind_rope(const Napi::CallbackInfo& info, RopeFn fn, const char* ope
     check_rank(env, sin_shape, sin_stride, "sin");
     check_rank(env, cos_shape, cos_stride, "cos");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View input = make_view(env, info[3], in_shape, in_stride, "input");
-    tsgrad::View sin = make_view(env, info[6], sin_shape, sin_stride, "sin");
-    tsgrad::View cos = make_view(env, info[9], cos_shape, cos_stride, "cos");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View input = make_view(env, info[3], in_shape, in_stride, "input");
+    tengear::View sin = make_view(env, info[6], sin_shape, sin_stride, "sin");
+    tengear::View cos = make_view(env, info[9], cos_shape, cos_stride, "cos");
     call_native(env, [&](){ fn(out, input, sin, cos, offset); });
     return env.Undefined();
 }
@@ -805,15 +805,15 @@ Napi::Value bind_attention(const Napi::CallbackInfo& info) {
     if (!info[15].IsNumber() || !info[16].IsBoolean() || !info[17].IsNumber())
         throw Napi::TypeError::New(env, "attention scale must be a number, causal a boolean, and offset an integer");
 
-    tsgrad::View out = make_view(env, info[0], out_shape, out_stride, "out");
-    tsgrad::View lse = make_view(env, info[3], lse_shape, lse_stride, "lse");
-    tsgrad::View query = make_view(env, info[6], query_shape, query_stride, "query");
-    tsgrad::View key = make_view(env, info[9], key_shape, key_stride, "key");
-    tsgrad::View value = make_view(env, info[12], value_shape, value_stride, "value");
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View lse = make_view(env, info[3], lse_shape, lse_stride, "lse");
+    tengear::View query = make_view(env, info[6], query_shape, query_stride, "query");
+    tengear::View key = make_view(env, info[9], key_shape, key_stride, "key");
+    tengear::View value = make_view(env, info[12], value_shape, value_stride, "value");
     const float scale = info[15].As<Napi::Number>().FloatValue();
     const bool causal = info[16].As<Napi::Boolean>().Value();
     const int32_t offset = info[17].As<Napi::Number>().Int32Value();
-    call_native(env, [&](){ tsgrad::attention(out, lse, query, key, value, scale, causal, offset); });
+    call_native(env, [&](){ tengear::attention(out, lse, query, key, value, scale, causal, offset); });
     return env.Undefined();
 }
 
@@ -829,10 +829,10 @@ Napi::Value bind_write_time_slice(const Napi::CallbackInfo& info) {
     check_rank(env, src_shape, src_stride, "src");
     if (!info[6].IsNumber())
         throw Napi::TypeError::New(env, "writeTimeSlice offset must be an integer");
-    tsgrad::View dst = make_view(env, info[0], dst_shape, dst_stride, "dst");
-    tsgrad::View src = make_view(env, info[3], src_shape, src_stride, "src");
+    tengear::View dst = make_view(env, info[0], dst_shape, dst_stride, "dst");
+    tengear::View src = make_view(env, info[3], src_shape, src_stride, "src");
     const int32_t offset = info[6].As<Napi::Number>().Int32Value();
-    call_native(env, [&](){ tsgrad::write_time_slice(dst, src, offset); });
+    call_native(env, [&](){ tengear::write_time_slice(dst, src, offset); });
     return env.Undefined();
 }
 
@@ -872,23 +872,23 @@ Napi::Value bind_attention_backward(const Napi::CallbackInfo& info) {
     if (!info[27].IsNumber() || !info[28].IsBoolean())
         throw Napi::TypeError::New(env, "attentionBackward scale must be a number and causal must be a boolean");
 
-    tsgrad::View grad_query = make_view(
+    tengear::View grad_query = make_view(
         env, info[0], grad_query_shape, grad_query_stride, "gradQuery");
-    tsgrad::View grad_key = make_view(
+    tengear::View grad_key = make_view(
         env, info[3], grad_key_shape, grad_key_stride, "gradKey");
-    tsgrad::View grad_value = make_view(
+    tengear::View grad_value = make_view(
         env, info[6], grad_value_shape, grad_value_stride, "gradValue");
-    tsgrad::View grad_out = make_view(
+    tengear::View grad_out = make_view(
         env, info[9], grad_out_shape, grad_out_stride, "gradOut");
-    tsgrad::View query = make_view(env, info[12], query_shape, query_stride, "query");
-    tsgrad::View key = make_view(env, info[15], key_shape, key_stride, "key");
-    tsgrad::View value = make_view(env, info[18], value_shape, value_stride, "value");
-    tsgrad::View out = make_view(env, info[21], out_shape, out_stride, "out");
-    tsgrad::View lse = make_view(env, info[24], lse_shape, lse_stride, "lse");
+    tengear::View query = make_view(env, info[12], query_shape, query_stride, "query");
+    tengear::View key = make_view(env, info[15], key_shape, key_stride, "key");
+    tengear::View value = make_view(env, info[18], value_shape, value_stride, "value");
+    tengear::View out = make_view(env, info[21], out_shape, out_stride, "out");
+    tengear::View lse = make_view(env, info[24], lse_shape, lse_stride, "lse");
     const float scale = info[27].As<Napi::Number>().FloatValue();
     const bool causal = info[28].As<Napi::Boolean>().Value();
     call_native(env, [&](){
-        tsgrad::attention_backward(
+        tengear::attention_backward(
             grad_query, grad_key, grad_value, grad_out,
             query, key, value, out, lse, scale, causal);
     });
@@ -903,43 +903,43 @@ void export_conv(Napi::Env env, Napi::Object& exports, const char* name, ConvFn 
 
 Napi::Object init(Napi::Env env, Napi::Object exports) {
     StorageWrap::Init(env, exports);
-    export_map(env, exports, "mapNeg", tsgrad::map_neg);
-    export_map(env, exports, "mapInv", tsgrad::map_inv);
-    export_map(env, exports, "mapSigmoid", tsgrad::map_sigmoid);
-    export_map(env, exports, "mapRelu", tsgrad::map_relu);
-    export_map(env, exports, "mapGelu", tsgrad::map_gelu);
-    export_map(env, exports, "mapSilu", tsgrad::map_silu);
-    export_map(env, exports, "mapLog", tsgrad::map_log);
-    export_map(env, exports, "mapExp", tsgrad::map_exp);
-    export_map(env, exports, "mapSqrt", tsgrad::map_sqrt);
-    export_map(env, exports, "mapId", tsgrad::map_id);
+    export_map(env, exports, "mapNeg", tengear::map_neg);
+    export_map(env, exports, "mapInv", tengear::map_inv);
+    export_map(env, exports, "mapSigmoid", tengear::map_sigmoid);
+    export_map(env, exports, "mapRelu", tengear::map_relu);
+    export_map(env, exports, "mapGelu", tengear::map_gelu);
+    export_map(env, exports, "mapSilu", tengear::map_silu);
+    export_map(env, exports, "mapLog", tengear::map_log);
+    export_map(env, exports, "mapExp", tengear::map_exp);
+    export_map(env, exports, "mapSqrt", tengear::map_sqrt);
+    export_map(env, exports, "mapId", tengear::map_id);
 
-    export_zip(env, exports, "zipAdd", tsgrad::zip_add);
-    export_zip(env, exports, "zipSub", tsgrad::zip_sub);
-    export_zip(env, exports, "zipMul", tsgrad::zip_mul);
-    export_zip(env, exports, "zipDiv", tsgrad::zip_div);
-    export_zip(env, exports, "zipLt", tsgrad::zip_lt);
-    export_zip(env, exports, "zipEq", tsgrad::zip_eq);
-    export_zip(env, exports, "zipIsClose", tsgrad::zip_is_close);
-    export_zip(env, exports, "zipGeluBackward", tsgrad::zip_gelu_backward);
-    export_zip(env, exports, "zipSiluBackward", tsgrad::zip_silu_backward);
+    export_zip(env, exports, "zipAdd", tengear::zip_add);
+    export_zip(env, exports, "zipSub", tengear::zip_sub);
+    export_zip(env, exports, "zipMul", tengear::zip_mul);
+    export_zip(env, exports, "zipDiv", tengear::zip_div);
+    export_zip(env, exports, "zipLt", tengear::zip_lt);
+    export_zip(env, exports, "zipEq", tengear::zip_eq);
+    export_zip(env, exports, "zipIsClose", tengear::zip_is_close);
+    export_zip(env, exports, "zipGeluBackward", tengear::zip_gelu_backward);
+    export_zip(env, exports, "zipSiluBackward", tengear::zip_silu_backward);
 
-    export_reduce(env, exports, "reduceMax", tsgrad::reduce_max);
-    export_reduce(env, exports, "reduceSum", tsgrad::reduce_sum);
-    export_reduce(env, exports, "reduceProd", tsgrad::reduce_prod);
-    export_reduce(env, exports, "softmax", tsgrad::softmax);
-    export_reduce(env, exports, "logSoftmax", tsgrad::logsoftmax);
-    export_softmax_backward(env, exports, "softmaxBackward", tsgrad::softmax_backward);
-    export_softmax_backward(env, exports, "logSoftmaxBackward", tsgrad::logsoftmax_backward);
-    export_rope(env, exports, "rope", tsgrad::rope);
-    export_rope(env, exports, "ropeBackward", tsgrad::rope_backward);
+    export_reduce(env, exports, "reduceMax", tengear::reduce_max);
+    export_reduce(env, exports, "reduceSum", tengear::reduce_sum);
+    export_reduce(env, exports, "reduceProd", tengear::reduce_prod);
+    export_reduce(env, exports, "softmax", tengear::softmax);
+    export_reduce(env, exports, "logSoftmax", tengear::logsoftmax);
+    export_softmax_backward(env, exports, "softmaxBackward", tengear::softmax_backward);
+    export_softmax_backward(env, exports, "logSoftmaxBackward", tengear::logsoftmax_backward);
+    export_rope(env, exports, "rope", tengear::rope);
+    export_rope(env, exports, "ropeBackward", tengear::rope_backward);
     exports.Set("attention", Napi::Function::New(env, bind_attention));
     exports.Set("attentionBackward", Napi::Function::New(env, bind_attention_backward));
     exports.Set("writeTimeSlice", Napi::Function::New(env, bind_write_time_slice));
 
-    export_zip(env, exports, "matmul", tsgrad::matmul);
-    export_conv(env, exports, "conv1d", tsgrad::conv1d);
-    export_conv(env, exports, "conv2d", tsgrad::conv2d);
+    export_zip(env, exports, "matmul", tengear::matmul);
+    export_conv(env, exports, "conv1d", tengear::conv1d);
+    export_conv(env, exports, "conv2d", tengear::conv2d);
     exports.Set("gather", Napi::Function::New(env, bind_gather));
     exports.Set("scatter", Napi::Function::New(env, bind_scatter));
     exports.Set("embedding", Napi::Function::New(env, bind_embedding));
@@ -954,4 +954,4 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
 
 } // namespace
 
-NODE_API_MODULE(tsgrad_native, init)
+NODE_API_MODULE(tengear_native, init)

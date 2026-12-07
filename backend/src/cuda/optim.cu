@@ -1,11 +1,11 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 
 #include <cuda_runtime.h>
 #include <stdexcept>
 #include <cmath>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 
 __global__ void sgd_kernel(float* param, const float* grad, long long n, float lr) {
     const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -86,4 +86,4 @@ void adamw(const View& param, const View& grad, const View& m, const View& v, fl
     ctx.checkLastError();
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

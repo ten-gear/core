@@ -1,7 +1,7 @@
 #pragma once
 #include <cuda_runtime.h>
 
-namespace tsgrad::cuda{
+namespace tengear::cuda{
     __device__ float id(float a){ return a; }
     __device__ float neg(float a){ return -a; }
     __device__ float sigmoid(float a){ 

@@ -1,5 +1,5 @@
 #pragma once
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include <stdexcept>
 #include <omp.h>
 #include <cmath>
@@ -10,7 +10,7 @@
 
 #define THRESHOLD 2048
 
-namespace tsgrad{
+namespace tengear{
 inline long long index_to_position(const int32_t* index, const int32_t* stride, int32_t size){
     long long res = 0;
     for (int32_t i = 0; i < size; i++)

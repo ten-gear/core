@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 
 #include <stdexcept>
@@ -6,7 +6,7 @@
 #include <vector>
 #include <cmath>
 
-namespace tsgrad {
+namespace tengear {
 namespace {
 
 void check_same_shape(const View& a, const View& b, const char* what) {
@@ -18,7 +18,7 @@ void check_same_shape(const View& a, const View& b, const char* what) {
 } // namespace
 
 void sgd(const View& param, const View& grad, float lr) {
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::sgd(param, grad, lr);
         return;
     }
@@ -43,7 +43,7 @@ void sgd(const View& param, const View& grad, float lr) {
 }
 
 void sgd_momentum(const View& param, const View& grad, const View& velocity, float lr, float beta) {
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::sgd_momentum(param, grad, velocity, lr, beta);
         return;
     }
@@ -84,7 +84,7 @@ void adamw(const View& param, const View& grad, const View& m, const View& v, fl
     if (!is_contiguous(param) || !is_contiguous(grad) || !is_contiguous(v) || !is_contiguous(m))
         throw std::runtime_error("AdamW requires contiguous storage");
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::adamw(param, grad, m, v, lr, beta1, beta2, eps, weight_decay, t);
         return;
     }
@@ -111,4 +111,4 @@ void adamw(const View& param, const View& grad, const View& m, const View& v, fl
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

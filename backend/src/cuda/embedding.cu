@@ -1,9 +1,9 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <format>
 #include <cuda_runtime.h>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
     __global__ void embedding_contiguous_kernel(float* out, const float* indicies, const float* table, int32_t features, long long n){
         long long i = blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= n) return;

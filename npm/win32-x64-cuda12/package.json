@@ -5,8 +5,8 @@
   "license": "MIT",
   "os": ["win32"],
   "cpu": ["x64"],
-  "main": "tsgrad_native.node",
-  "files": ["tsgrad_native.node", "*.dll", "!cublas64_*.dll", "!cublasLt64_*.dll", "LICENSE"],
+  "main": "tengear_native.node",
+  "files": ["tengear_native.node", "*.dll", "!cublas64_*.dll", "!cublasLt64_*.dll", "LICENSE"],
   "publishConfig": { "access": "public" },
   "repository": {
     "type": "git",

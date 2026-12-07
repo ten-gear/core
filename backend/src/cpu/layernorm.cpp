@@ -1,11 +1,11 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <format>
 #include <span>
 #include <cmath>
 #include <utility>
 
-namespace tsgrad{
+namespace tengear{
 namespace {
 
 long long leading_offset(long long row, const View& view) {
@@ -64,8 +64,8 @@ void layernorm(
     if (!std::isfinite(epsilon) || epsilon < 0.0f)
         throw std::runtime_error(std::format("layernorm expects a finite non-negative epsilon, received: {}", epsilon));
 
-    if constexpr (TSGRAD_HAS_CUDA) {
-        tsgrad::cuda::layernorm(out, in, gamma, beta, mean, inv_std, epsilon);
+    if constexpr (TENGEAR_HAS_CUDA) {
+        tengear::cuda::layernorm(out, in, gamma, beta, mean, inv_std, epsilon);
         return;
     }
 
@@ -116,8 +116,8 @@ void layernorm_backward(
         grad_beta.rank != 1 || grad_beta.shape[0] != features)
         throw std::runtime_error("layernorm_backward parameter-gradient shape mismatch");
 
-    if constexpr (TSGRAD_HAS_CUDA) {
-        tsgrad::cuda::layernorm_backward(
+    if constexpr (TENGEAR_HAS_CUDA) {
+        tengear::cuda::layernorm_backward(
             grad_in, grad_gamma, grad_beta, grad_out, in, gamma, mean, inv_std);
         return;
     }

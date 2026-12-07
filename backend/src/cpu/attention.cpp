@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 
 #include <algorithm>
@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace tsgrad {
+namespace tengear {
 namespace {
 
 void require_shape(const View& actual, const View& expected, const char* operation, const char* name) {
@@ -113,7 +113,7 @@ void attention(
 ) {
     validate_prefix_forward(out, lse, query, key, value, scale, causal, offset, "attention");
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::attention(out, lse, query, key, value, scale, causal, offset);
         return;
     }
@@ -168,7 +168,7 @@ void write_time_slice(const View& dst, const View& src, int32_t offset) {
     if (offset < 0 || src.shape[2] < 0 || offset + src.shape[2] > dst.shape[2])
         throw std::runtime_error("write_time_slice offset is outside the destination");
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::write_time_slice(dst, src, offset);
         return;
     }
@@ -200,7 +200,7 @@ void attention_backward(
     require_shape(grad_value, query, "attention_backward", "gradValue");
     require_shape(grad_out, query, "attention_backward", "gradOut");
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::attention_backward(
             grad_query, grad_key, grad_value, grad_out,
             query, key, value, out, lse, scale, causal);
@@ -294,4 +294,4 @@ void attention_backward(
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

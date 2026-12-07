@@ -1487,7 +1487,7 @@ function crashesOnCompute(adapter: GPUAdapter): boolean {
 }
 
 export async function tryCreateWebGpuBackend(): Promise<WebGpuBackend | null> {
-    if (typeof process !== 'undefined' && process.env?.TSGRAD_DISABLE_WEBGPU) return null;
+    if (typeof process !== 'undefined' && process.env?.TENGEAR_DISABLE_WEBGPU) return null;
     let gpu: { requestAdapter(): Promise<GPUAdapter | null> } | undefined;
     const browserGpu = (globalThis.navigator as Navigator & { gpu?: typeof gpu } | undefined)?.gpu;
     if (browserGpu) {
@@ -1497,7 +1497,7 @@ export async function tryCreateWebGpuBackend(): Promise<WebGpuBackend | null> {
         try {
             module = await import(/* @vite-ignore */ 'webgpu');
         } catch (error) {
-            if (process.env?.TSGRAD_DEBUG_BACKEND) console.warn('Unable to load Node WebGPU provider', error);
+            if (process.env?.TENGEAR_DEBUG_BACKEND) console.warn('Unable to load Node WebGPU provider', error);
             return null;
         }
         Object.assign(globalThis, module.globals);

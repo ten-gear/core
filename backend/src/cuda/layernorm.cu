@@ -1,11 +1,11 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <format>
 #include <cuda_runtime.h>
 #include <limits>
 #include <string>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 namespace {
 
 constexpr int32_t LAYERNORM_THREADS = 256;

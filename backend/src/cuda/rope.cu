@@ -1,9 +1,9 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <cuda_runtime.h>
 #include <format>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 namespace {
 __device__ long long leading_offset(long long row, const Layout& layout) {
     long long offset = 0;
@@ -83,4 +83,4 @@ void rope_backward(
     launch_rope(grad_in, grad_out, sin, cos, offset, true);
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <vector>
 #include <stdexcept>
@@ -9,10 +9,10 @@
 #include <limits>
 
 
-// CUDA handoff: tsgrad::cuda::reduce_sum(out, in, dim), defined in
+// CUDA handoff: tengear::cuda::reduce_sum(out, in, dim), defined in
 // src/cuda/elementwise.cu. Same borrowed host Views as the CPU function.
 
-namespace tsgrad {
+namespace tengear {
 
 template <typename Func>
 void reduce_ops(Func&& operation, const View& out, const View& in, int32_t dim, float base){
@@ -45,7 +45,7 @@ void reduce_ops(Func&& operation, const View& out, const View& in, int32_t dim, 
 }
 
 void reduce_max(const View& out, const View& in, int32_t dim) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::reduce_max(out, in, dim);
     }
     else{
@@ -54,7 +54,7 @@ void reduce_max(const View& out, const View& in, int32_t dim) {
 }
 
 void reduce_sum(const View& out, const View& in, int32_t dim) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::reduce_sum(out, in, dim);
     }
     else{
@@ -63,7 +63,7 @@ void reduce_sum(const View& out, const View& in, int32_t dim) {
 }
 
 void reduce_prod(const View& out, const View& in, int32_t dim) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::reduce_prod(out, in, dim);
     }
     else{
@@ -71,4 +71,4 @@ void reduce_prod(const View& out, const View& in, int32_t dim) {
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

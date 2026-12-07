@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <vector>
 #include <stdexcept>
@@ -8,12 +8,12 @@
 #include <climits>
 
 
-// A CUDA build defines TSGRAD_HAS_CUDA. The handoff, later will be a
-// call with the same Views, for example tsgrad::cuda::zip_add(out, a, b).
+// A CUDA build defines TENGEAR_HAS_CUDA. The handoff, later will be a
+// call with the same Views, for example tengear::cuda::zip_add(out, a, b).
 // That call copies host memory to the device and back. See src/cuda/elementwise.cu.
 
 
-namespace tsgrad {
+namespace tengear {
 
 template <typename Func>
 void map_op(Func operation, const View& out, const View& in){
@@ -46,8 +46,8 @@ void map_op(Func operation, const View& out, const View& in){
 }
 
 void map_neg(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
-        cuda::map_neg(out, in); // tsgrad::cuda::
+    if constexpr (TENGEAR_HAS_CUDA){
+        cuda::map_neg(out, in); // tengear::cuda::
     }
     else{
         map_op([](float a) -> float { return -a; }, out, in);
@@ -55,7 +55,7 @@ void map_neg(const View& out, const View& in) {
 }
 
 void map_inv(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_inv(out, in);
     }
     else{
@@ -64,7 +64,7 @@ void map_inv(const View& out, const View& in) {
 }
 
 void map_sigmoid(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_sigmoid(out, in);
     }
     else{
@@ -78,7 +78,7 @@ void map_sigmoid(const View& out, const View& in) {
 }
 
 void map_relu(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_relu(out, in);
     }
     else{
@@ -87,7 +87,7 @@ void map_relu(const View& out, const View& in) {
 }
 
 void map_gelu(const View& out, const View& in){
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_gelu(out, in);
     }
     else{
@@ -99,7 +99,7 @@ void map_gelu(const View& out, const View& in){
 }
 
 void map_silu(const View& out, const View& in){
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_silu(out, in);
     }
     else{
@@ -108,7 +108,7 @@ void map_silu(const View& out, const View& in){
 }
 
 void map_log(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_log(out, in);
     }
     else{
@@ -117,7 +117,7 @@ void map_log(const View& out, const View& in) {
 }
 
 void map_exp(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_exp(out, in);
     }
     else{
@@ -126,7 +126,7 @@ void map_exp(const View& out, const View& in) {
 }
 
 void map_sqrt(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_sqrt(out, in);
     }
     else{
@@ -135,7 +135,7 @@ void map_sqrt(const View& out, const View& in) {
 }
 
 void map_id(const View& out, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::map_id(out, in);
     }
     else{
@@ -181,7 +181,7 @@ void zip_op(Func operation, const View& out, const View& a, const View& b){
 }
 
 void zip_add(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_add(out, a, b);
     }
     else{
@@ -190,7 +190,7 @@ void zip_add(const View& out, const View& a, const View& b) {
 }
 
 void zip_sub(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_sub(out, a, b);
     }
     else{
@@ -199,7 +199,7 @@ void zip_sub(const View& out, const View& a, const View& b) {
 }
 
 void zip_mul(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_mul(out, a, b);
     }
     else{
@@ -208,7 +208,7 @@ void zip_mul(const View& out, const View& a, const View& b) {
 }
 
 void zip_div(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_div(out, a, b);
     }
     else{
@@ -217,7 +217,7 @@ void zip_div(const View& out, const View& a, const View& b) {
 }
 
 void zip_lt(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_lt(out, a, b);
     }
     else{
@@ -226,7 +226,7 @@ void zip_lt(const View& out, const View& a, const View& b) {
 }
 
 void zip_eq(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_eq(out, a, b);
     }
     else{
@@ -235,7 +235,7 @@ void zip_eq(const View& out, const View& a, const View& b) {
 }
 
 void zip_is_close(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::zip_is_close(out, a, b);
     }
     else{
@@ -244,7 +244,7 @@ void zip_is_close(const View& out, const View& a, const View& b) {
 }
 
 void zip_gelu_backward(const View& out, const View& grad, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::zip_gelu_backward(out, grad, in);
     }
     else {
@@ -260,7 +260,7 @@ void zip_gelu_backward(const View& out, const View& grad, const View& in) {
 }
 
 void zip_silu_backward(const View& out, const View& grad, const View& in) {
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         cuda::zip_silu_backward(out, grad, in);
     }
     else {
@@ -271,4 +271,4 @@ void zip_silu_backward(const View& out, const View& grad, const View& in) {
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

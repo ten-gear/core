@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <format>
 #include <span>
@@ -9,9 +9,9 @@
 // Leading dimensions are a batch and must match. Both inputs have the same rank, at least 2.
 // Strides are not necessarily contiguous, because permute shares storage.
 //
-// CUDA handoff: tsgrad::cuda::matmul(out, a, b), defined in src/cuda/matmul.cu.
+// CUDA handoff: tengear::cuda::matmul(out, a, b), defined in src/cuda/matmul.cu.
 
-namespace tsgrad {
+namespace tengear {
 
 bool shapes_can_be_mul(const int32_t* a_shape, const int32_t* b_shape, int32_t a_rank, int32_t b_rank){
     if (a_rank != b_rank || a_rank < 2) return false;
@@ -22,8 +22,8 @@ bool shapes_can_be_mul(const int32_t* a_shape, const int32_t* b_shape, int32_t a
 }
 
 void matmul(const View& out, const View& a, const View& b) {
-    if constexpr (TSGRAD_HAS_CUDA){
-        tsgrad::cuda::matmul(out, a, b);
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::matmul(out, a, b);
         return;
     }
     else{
@@ -108,4 +108,4 @@ void matmul(const View& out, const View& a, const View& b) {
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

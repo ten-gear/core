@@ -1,10 +1,10 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <vector>
 #include <format>
 #include <span>
 
-namespace tsgrad{
+namespace tengear{
     void scatter(const View& out, const View& indicies, const View& grad, const int32_t dim){
         if (dim < 0 || dim >= grad.rank){
             std::span<const int32_t> gradview{grad.shape, static_cast<size_t>(grad.rank)};
@@ -22,8 +22,8 @@ namespace tsgrad{
             }
         }
     
-        if constexpr (TSGRAD_HAS_CUDA){
-            tsgrad::cuda::scatter(out, indicies, grad, dim);
+        if constexpr (TENGEAR_HAS_CUDA){
+            tengear::cuda::scatter(out, indicies, grad, dim);
             return;
         }
     

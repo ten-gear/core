@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include "cudaops.hpp"
 #include <format>
@@ -6,7 +6,7 @@
 #include <limits>
 #include <string>
 
-// Host functions here are tsgrad::cuda::*. The CPU functions in
+// Host functions here are tengear::cuda::*. The CPU functions in
 // src/cpu/elementwise.cpp and src/cpu/reduce.cpp are what addon.cc calls.
 // Those CPU functions pass the same host Views here.
 //
@@ -17,7 +17,7 @@
 //
 // Shape and stride ride along as a Layout argument. Do not free View::data.
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
     
 template <float (*Func)(float)>
 __global__ void map_kernel(float* out, Layout out_layout, const float* in, Layout in_layout, long long n) {
@@ -396,4 +396,4 @@ void reduce_sum(const View& out, const View& in, int32_t dim) {
 }
 void reduce_prod(const View& out, const View& in, int32_t dim) { reduce_op<mul>(out, in, dim, 1); }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

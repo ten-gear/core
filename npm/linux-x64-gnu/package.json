@@ -6,8 +6,8 @@
   "os": ["linux"],
   "cpu": ["x64"],
   "libc": ["glibc"],
-  "main": "tsgrad_native.node",
-  "files": ["tsgrad_native.node", "*.so", "*.so.*", "LICENSE"],
+  "main": "tengear_native.node",
+  "files": ["tengear_native.node", "*.so", "*.so.*", "LICENSE"],
   "publishConfig": { "access": "public" },
   "repository": {
     "type": "git",

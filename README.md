@@ -30,7 +30,7 @@ import { initBackend } from "./src/backend/index.js";
 await initBackend({ backend: "auto" });
 ```
 
-`auto` prefers a locally built `backend/build/Release/tsgrad_native.node`, then the installed CUDA addon when a GPU is present, then the installed CPU addon, then WebGPU, then the TypeScript CPU backend. You can explicitly request `"cuda"`, `"native"`, `"webgpu"`, or `"cpu"`; unavailable explicit choices throw instead of silently changing backend.
+`auto` prefers a locally built `backend/build/Release/tengear_native.node`, then the installed CUDA addon when a GPU is present, then the installed CPU addon, then WebGPU, then the TypeScript CPU backend. You can explicitly request `"cuda"`, `"native"`, `"webgpu"`, or `"cpu"`; unavailable explicit choices throw instead of silently changing backend.
 
 WebGPU works in browsers through `navigator.gpu` and in Node through the
 optional `webgpu` package. Tensor operations only enqueue GPU work. Reading
@@ -41,7 +41,7 @@ const values = await tensor.toFloat32();
 const scalar = await tensor.itemAsync();
 ```
 
-Set `TSGRAD_BACKEND=webgpu` (or another backend name) to override `auto` in
+Set `TENGEAR_BACKEND=webgpu` (or another backend name) to override `auto` in
 Node. `project/benchmark_backend.ts` times a synchronized matmul workload.
 
 ---

@@ -15,7 +15,7 @@ const cross = flagValue('--cross');
 const cuda = process.argv.includes('--cuda');
 
 if (!sourceArg || !destArg) {
-    console.error('usage: node scripts/bundle-native.mjs <tsgrad_native.node> <dest> [--cuda] [--cross triple]');
+    console.error('usage: node scripts/bundle-native.mjs <tengear_native.node> <dest> [--cuda] [--cross triple]');
     process.exit(1);
 }
 
@@ -28,7 +28,7 @@ if (!existsSync(nodeFile)) {
 
 mkdirSync(dest, { recursive: true });
 if (cuda) omitCudaHostLibs(dest);
-const shipped = join(dest, 'tsgrad_native.node');
+const shipped = join(dest, 'tengear_native.node');
 copyFileSync(nodeFile, shipped);
 
 if (process.platform === 'win32') bundleWindows(shipped, dest);
@@ -235,7 +235,7 @@ function bundleCross(binary, triple) {
 }
 
 function bundleMac(binary, directory) {
-    run('install_name_tool', ['-id', '@loader_path/tsgrad_native.node', binary]);
+    run('install_name_tool', ['-id', '@loader_path/tengear_native.node', binary]);
     const pending = [binary];
     const seen = new Set();
     while (pending.length) {

@@ -68,7 +68,7 @@ class WorkerPool {
 
 let _pool : WorkerPool | null | undefined = undefined;
 
-const PARALLEL_DISABLED = typeof process !== 'undefined' && (process.env['VITEST'] !== undefined || process.env['TSGRAD_DISABLE_PARALLEL'] !== undefined);
+const PARALLEL_DISABLED = typeof process !== 'undefined' && (process.env['VITEST'] !== undefined || process.env['TENGEAR_DISABLE_PARALLEL'] !== undefined);
 
 function getPool(): WorkerPool | null {
     if (PARALLEL_DISABLED) return null;

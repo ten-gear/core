@@ -1,13 +1,13 @@
 #pragma once
 
-#ifndef TSGRAD_HAS_CUDA
-#define TSGRAD_HAS_CUDA 0
+#ifndef TENGEAR_HAS_CUDA
+#define TENGEAR_HAS_CUDA 0
 #endif
 
 #include <cstddef>
 #include <cstdint>
 
-#if !TSGRAD_HAS_CUDA
+#if !TENGEAR_HAS_CUDA
 #include <vector>
 #endif
 
@@ -22,7 +22,7 @@
 // set. The next memset, fill, copy, or kernel is queued on the same stream,
 // so it runs after whatever still uses that pointer. Logical reads and
 // writes use numel(); capacity_ is only the size the block is returned under.
-namespace tsgrad {
+namespace tengear {
 
 class Storage {
 public:
@@ -44,11 +44,11 @@ private:
     // Pooled allocation size in bytes. Independent of numel_ so a block can
     // be reused by a shorter or slightly longer tensor.
     size_t capacity_ = 0;
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     float* device_;
 #else
     std::vector<float> host_;
 #endif
 };
 
-} // namespace tsgrad
+} // namespace tengear

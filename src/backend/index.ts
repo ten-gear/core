@@ -35,7 +35,7 @@ async function createWebGpu(): Promise<DeviceBackend | null> {
 
 export async function initBackend(options: BackendInitOptions = {}): Promise<DeviceBackend> {
     const envPreference = typeof process !== 'undefined'
-        ? process.env?.TSGRAD_BACKEND as BackendPreference | undefined
+        ? process.env?.TENGEAR_BACKEND as BackendPreference | undefined
         : undefined;
     const preference = options.backend ?? envPreference ?? 'auto';
     if (activeBackend) {

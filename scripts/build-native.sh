@@ -16,9 +16,9 @@ build_dir="$root/backend/build"
 args=(-S "$root/backend" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release)
 
 if [[ "$mode" == "cuda" ]]; then
-    args+=(-DTSGRAD_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90")
+    args+=(-DTENGEAR_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90")
 elif [[ "$mode" == "cpu" ]]; then
-    args+=(-DTSGRAD_CUDA=OFF)
+    args+=(-DTENGEAR_CUDA=OFF)
 else
     echo "mode must be cpu or cuda" >&2
     exit 1
@@ -55,7 +55,7 @@ cmake --build "$build_dir" --config Release --parallel
 
 dest="$root/npm/$suffix"
 mkdir -p "$dest"
-bundle=(node "$root/scripts/bundle-native.mjs" "$root/backend/build/Release/tsgrad_native.node" "$dest")
+bundle=(node "$root/scripts/bundle-native.mjs" "$root/backend/build/Release/tengear_native.node" "$dest")
 if [[ "$mode" == "cuda" ]]; then
     bundle+=(--cuda)
 fi

@@ -220,7 +220,7 @@ jobs:
       - name: Place addon where the loader looks
         shell: bash
         run: |
-          binary="$(find native-artifact -name tsgrad_native.node -print -quit)"
+          binary="$(find native-artifact -name tengear_native.node -print -quit)"
           test -n "$binary"
           mkdir -p backend/build/Release
           find "$(dirname "$binary")" -maxdepth 1 -type f ! -name package.json -exec cp {} backend/build/Release/ \;
@@ -229,7 +229,7 @@ jobs:
       - name: Install dependencies and run tests
         shell: bash
         env:
-          TSGRAD_DISABLE_WEBGPU: ${{ (runner.os == 'Windows' || runner.os == 'macOS') && '1' || '' }}
+          TENGEAR_DISABLE_WEBGPU: ${{ (runner.os == 'Windows' || runner.os == 'macOS') && '1' || '' }}
         run: |
           npm install
           npm test
@@ -274,9 +274,9 @@ jobs:
           )
           for suffix in "${suffixes[@]}"; do
             pkg="npm/$suffix"
-            binary="$(find "artifacts/native-$suffix" -name tsgrad_native.node -print -quit)"
+            binary="$(find "artifacts/native-$suffix" -name tengear_native.node -print -quit)"
             if [[ -z "$binary" ]]; then
-              echo "missing tsgrad_native.node for $suffix" >&2
+              echo "missing tengear_native.node for $suffix" >&2
               exit 1
             fi
             find "$(dirname "$binary")" -maxdepth 1 -type f ! -name package.json -exec cp {} "$pkg/" \;

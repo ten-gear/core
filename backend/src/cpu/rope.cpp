@@ -1,9 +1,9 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <format>
 #include <span>
 
-namespace tsgrad {
+namespace tengear {
 namespace {
 
 // row counts head vectors, with the sequence axis varying fastest among the
@@ -57,11 +57,11 @@ void rope_impl(
 ) {
     validate(out, in, sin, cos, offset);
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         if (backward)
-            tsgrad::cuda::rope_backward(out, in, sin, cos, offset);
+            tengear::cuda::rope_backward(out, in, sin, cos, offset);
         else
-            tsgrad::cuda::rope(out, in, sin, cos, offset);
+            tengear::cuda::rope(out, in, sin, cos, offset);
         return;
     }
 
@@ -114,4 +114,4 @@ void rope_backward(
     rope_impl(grad_in, grad_out, sin, cos, offset, true);
 }
 
-} // namespace tsgrad
+} // namespace tengear

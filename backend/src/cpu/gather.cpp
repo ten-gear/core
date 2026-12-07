@@ -1,10 +1,10 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <vector>
 #include <format>
 #include <span>
 
-namespace tsgrad{
+namespace tengear{
 void gather(const View& out, const View& indicies, const View& values, const int32_t dim){
     if (dim < 0 || dim >= out.rank){
         std::span<const int32_t> outview{out.shape, static_cast<size_t>(out.rank)};
@@ -22,8 +22,8 @@ void gather(const View& out, const View& indicies, const View& values, const int
         }
     }
 
-    if constexpr (TSGRAD_HAS_CUDA){
-        tsgrad::cuda::gather(out, indicies, values, dim);
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::gather(out, indicies, values, dim);
         return;
     }
 

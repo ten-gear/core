@@ -1,10 +1,10 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <format>
 #include <cuda_runtime.h>
 #include <limits>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
     __global__ void gather_kernel(float* out, Layout out_layout, const float* indicies, Layout indicies_layout, const float* values, Layout values_layout, int32_t dim, long long n){
         long long i = blockIdx.x * blockDim.x + threadIdx.x;
 

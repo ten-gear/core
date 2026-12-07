@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <stdexcept>
@@ -9,7 +9,7 @@
 // host read or an explicit flush must see finished work. The cublas handle is
 // bound to that stream.
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 namespace {
 
 void check_cuda(cudaError_t err, const char* what) {
@@ -93,4 +93,4 @@ int Context::device() const {
     return device_;
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

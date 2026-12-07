@@ -1,10 +1,10 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 #include <cuda_runtime.h>
 #include <math_constants.h>
 #include <format>
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 namespace {
 
 constexpr int32_t SOFTMAX_THREADS = 256;
@@ -162,4 +162,4 @@ void logsoftmax_backward(const View& grad_in, const View& grad_out, const View& 
     backward<true>(grad_in, grad_out, out, dim, "logsoftmax_backward");
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

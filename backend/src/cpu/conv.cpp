@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <format>
 #include <span>
@@ -13,12 +13,12 @@
 // reverse walks the kernel backward. Samples outside the input are 0.
 // Strides are not necessarily contiguous, because permute shares storage.
 //
-// CUDA handoff: tsgrad::cuda::conv1d / conv2d, defined in src/cuda/conv.cu.
+// CUDA handoff: tengear::cuda::conv1d / conv2d, defined in src/cuda/conv.cu.
 
-namespace tsgrad {
+namespace tengear {
 
 void conv1d(const View& out, const View& input, const View& weight, bool reverse) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::conv1d(out, input, weight, reverse);
         return;
     }
@@ -71,7 +71,7 @@ void conv1d(const View& out, const View& input, const View& weight, bool reverse
 }
 
 void conv2d(const View& out, const View& input, const View& weight, bool reverse) {
-    if constexpr (TSGRAD_HAS_CUDA){
+    if constexpr (TENGEAR_HAS_CUDA){
         cuda::conv2d(out, input, weight, reverse);
         return;
     }
@@ -135,4 +135,4 @@ void conv2d(const View& out, const View& input, const View& weight, bool reverse
     }
 }
 
-} // namespace tsgrad
+} // namespace tengear

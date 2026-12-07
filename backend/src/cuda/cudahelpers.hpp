@@ -1,5 +1,5 @@
 #pragma once
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include <stdexcept>
 #include <omp.h>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <span>
 #include <string>
 
-namespace tsgrad::cuda{
+namespace tengear::cuda{
 
 // Rank is at most 16. A kernel takes this by value, so the bytes travel with the launch.
 struct Layout {

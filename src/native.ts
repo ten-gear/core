@@ -200,7 +200,7 @@ function nativePackageSuffix(platform: string, arch: string): string | null {
 }
 
 function warnNative(error: unknown): void {
-    if (process.env?.TSGRAD_DEBUG_BACKEND) console.warn('Unable to load native tensor backend', error);
+    if (process.env?.TENGEAR_DEBUG_BACKEND) console.warn('Unable to load native tensor backend', error);
 }
 
 function hasKvCache(addon: NativeAddon): boolean {
@@ -230,7 +230,7 @@ export async function loadNativeAddon(): Promise<NativeAddon | null> {
         import(/* @vite-ignore */ urlName) as Promise<typeof import('node:url')>,
     ]);
     const require = createRequire(import.meta.url);
-    const addonRelativePath = ['..', 'backend', 'build', 'Release', 'tsgrad_native.node'].join('/');
+    const addonRelativePath = ['..', 'backend', 'build', 'Release', 'tengear_native.node'].join('/');
     const addonPath = fileURLToPath(new URL(addonRelativePath, import.meta.url));
     if (existsSync(addonPath)) {
         try {

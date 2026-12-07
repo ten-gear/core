@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <algorithm>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <span>
 #include <utility>
 
-namespace tsgrad {
+namespace tengear {
 namespace {
 
 long long slice_offset(long long row, const View& view, int32_t dim) {
@@ -51,11 +51,11 @@ void softmax_forward(const View& out, const View& input, int32_t dim, const char
     const long long rows = shape.first;
     const long long dim_size = shape.second;
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         if constexpr (Log)
-            tsgrad::cuda::logsoftmax(out, input, dim);
+            tengear::cuda::logsoftmax(out, input, dim);
         else
-            tsgrad::cuda::softmax(out, input, dim);
+            tengear::cuda::softmax(out, input, dim);
         return;
     }
 
@@ -96,11 +96,11 @@ void softmax_backward_impl(
     const long long rows = shape.first;
     const long long dim_size = shape.second;
 
-    if constexpr (TSGRAD_HAS_CUDA) {
+    if constexpr (TENGEAR_HAS_CUDA) {
         if constexpr (Log)
-            tsgrad::cuda::logsoftmax_backward(grad_in, grad_out, out, dim);
+            tengear::cuda::logsoftmax_backward(grad_in, grad_out, out, dim);
         else
-            tsgrad::cuda::softmax_backward(grad_in, grad_out, out, dim);
+            tengear::cuda::softmax_backward(grad_in, grad_out, out, dim);
         return;
     }
 
@@ -145,4 +145,4 @@ void logsoftmax_backward(const View& grad_in, const View& grad_out, const View& 
     softmax_backward_impl<true>(grad_in, grad_out, out, dim, "logsoftmax_backward");
 }
 
-} // namespace tsgrad
+} // namespace tengear

@@ -1,4 +1,4 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "cudahelpers.hpp"
 
 #include <cuda_runtime.h>
@@ -22,7 +22,7 @@
 // tile (both layouts) instead of loading it twice, and D_i = sum(O * dO)
 // is one warp reduction per row rather than an atomic on every tile.
 
-namespace tsgrad::cuda {
+namespace tengear::cuda {
 namespace {
 
 constexpr int32_t THREADS = 256;
@@ -969,4 +969,4 @@ void attention_backward(
     }
 }
 
-} // namespace tsgrad::cuda
+} // namespace tengear::cuda

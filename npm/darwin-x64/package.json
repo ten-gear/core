@@ -5,8 +5,8 @@
   "license": "MIT",
   "os": ["darwin"],
   "cpu": ["x64"],
-  "main": "tsgrad_native.node",
-  "files": ["tsgrad_native.node", "*.dylib", "LICENSE"],
+  "main": "tengear_native.node",
+  "files": ["tengear_native.node", "*.dylib", "LICENSE"],
   "publishConfig": { "access": "public" },
   "repository": {
     "type": "git",

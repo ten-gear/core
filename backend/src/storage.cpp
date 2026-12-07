@@ -1,4 +1,4 @@
-#include "tsgrad/storage.h"
+#include "tengear/storage.h"
 
 #include <algorithm>
 #include <cstring>
@@ -9,15 +9,15 @@
 #include <utility>
 #include <vector>
 
-#if TSGRAD_HAS_CUDA
-#include "tsgrad/ops.h"
+#if TENGEAR_HAS_CUDA
+#include "tengear/ops.h"
 #include <cuda_runtime.h>
 #endif
 
-namespace tsgrad {
+namespace tengear {
 namespace {
 
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
 void check_cuda(cudaError_t err, const char* what) {
     if (err != cudaSuccess) {
         throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(err));
@@ -36,7 +36,7 @@ size_t round_bytes(size_t bytes) {
 
 struct BlockPool {
     bool alive = true;
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     std::map<size_t, std::vector<float*>> device;   // capacity -> free blocks
 #else
     std::map<size_t, std::vector<std::vector<float>>> host;
@@ -52,7 +52,7 @@ BlockPool& pool() {
 
 void flush_cache() {
     BlockPool& blocks = pool();
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     for (auto& entry : blocks.device) {
         for (float* ptr : entry.second) {
             if (ptr != nullptr) cudaFree(ptr);
@@ -72,7 +72,7 @@ BlockPool::~BlockPool() {
 // Smallest cached block that can hold `capacity` bytes. `capacity` comes in
 // as the request and goes out as the block's real size. A block more than
 // twice the request stays cached for a larger tensor.
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
 float* take_device(size_t& capacity) {
     BlockPool& blocks = pool();
     if (!blocks.alive) return nullptr;
@@ -134,11 +134,11 @@ void give_host(std::vector<float>&& values, size_t capacity) {
 
 Storage::Storage(size_t numel, bool initialize, float fill)
     : numel_(numel)
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     , device_(nullptr)
 #endif
 {
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     if (numel_ == 0) return;
 
     const size_t want = round_bytes(numel_ * sizeof(float));
@@ -188,7 +188,7 @@ Storage::Storage(size_t numel, bool initialize, float fill)
 }
 
 Storage::~Storage() {
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     if (device_ == nullptr) return;
     float* ptr = device_;
     device_ = nullptr;
@@ -199,7 +199,7 @@ Storage::~Storage() {
 }
 
 float* Storage::data() {
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     return device_;
 #else
     return host_.empty() ? nullptr : host_.data();
@@ -208,7 +208,7 @@ float* Storage::data() {
 
 void Storage::fill(float value) {
     if (numel_ == 0) return;
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     if (device_ == nullptr) throw std::runtime_error("fill on released storage");
     write_device(device_, numel_, value);
 #else
@@ -219,7 +219,7 @@ void Storage::fill(float value) {
 
 void Storage::copy_to_host(float* dst) const {
     if (numel_ == 0) return;
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     if (device_ == nullptr) throw std::runtime_error("copyToHost on released storage");
     cuda::Context::get().synchronize();
     check_cuda(cudaMemcpy(dst, device_, numel_ * sizeof(float), cudaMemcpyDeviceToHost), "copyToHost");
@@ -231,7 +231,7 @@ void Storage::copy_to_host(float* dst) const {
 
 void Storage::copy_from_host(const float* src) {
     if (numel_ == 0) return;
-#if TSGRAD_HAS_CUDA
+#if TENGEAR_HAS_CUDA
     if (device_ == nullptr) throw std::runtime_error("copyFromHost on released storage");
     cuda::Context& ctx = cuda::Context::get();
     check_cuda(cudaMemcpyAsync(device_, src, numel_ * sizeof(float), cudaMemcpyHostToDevice, static_cast<cudaStream_t>(ctx.getStream())), "copyFromHost");
@@ -246,4 +246,4 @@ void Storage::copy_from_host(const float* src) {
 #endif
 }
 
-} // namespace tsgrad
+} // namespace tengear

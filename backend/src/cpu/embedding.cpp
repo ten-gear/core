@@ -1,10 +1,10 @@
-#include "tsgrad/ops.h"
+#include "tengear/ops.h"
 #include "helpers.hpp"
 #include <vector>
 #include <format>
 #include <span>
 
-namespace tsgrad{
+namespace tengear{
 void embedding(const View& out, const View& indicies, const View& table, const int32_t features){
     if (table.rank != 2)
         throw std::runtime_error(std::format("embedding received table with dimensions not equal to 2, received: {}", table.rank));
@@ -26,8 +26,8 @@ void embedding(const View& out, const View& indicies, const View& table, const i
         throw std::runtime_error(std::format("embedding received out with bad shape, received out.shape: {}, table.shape: {}, features: {}", shapeText(outview), shapeText(tableview), features));
     }
 
-    if constexpr (TSGRAD_HAS_CUDA){
-        tsgrad::cuda::embedding(out, indicies, table, features);
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::embedding(out, indicies, table, features);
         return;
     }
 
@@ -80,8 +80,8 @@ void embedding_backward(const View& table, const View& indicies, const View& gra
         throw std::runtime_error(std::format("embedding_backward received grad with bad shape, received grad.shape: {}, table.shape: {}, features: {}", shapeText(gradview), shapeText(tableview), features));
     }
 
-    if constexpr (TSGRAD_HAS_CUDA){
-        tsgrad::cuda::embedding_backward(table, indicies, grad, features);
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::embedding_backward(table, indicies, grad, features);
         return;
     }
 
