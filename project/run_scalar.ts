@@ -1,7 +1,7 @@
 import { Module, Parameter } from "../src/module.js";
 import { randomFloat } from "../src/helperfunctions.js";
 import { Scalar, ScalarHistory } from "../src/scalar.js";
-import { Graph, datasets } from "../src/datasets.js";
+import { Graph, datasets } from "./datasets.js";
 import { Optimizer, SGD, SGDMomentum } from "../src/optim.js";
 
 

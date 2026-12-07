@@ -3,7 +3,7 @@ import { Module, Parameter } from "../src/module.js"
 import { Tensor } from "../src/tensor.js";
 import { readStorageAsync, Shape, TensorData, writeStorage } from "../src/tensor_data.js"
 import * as operators from "../src/operators.js"
-import { Graph } from "../src/datasets.js";
+import { Graph } from "./datasets.js";
 import { Optimizer, SGD, SGDMomentum } from "../src/optim.js";
 
 function sharedTensorData(values: ArrayLike<number>, shape: Shape): TensorData {

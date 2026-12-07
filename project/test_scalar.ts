@@ -1,4 +1,4 @@
-import { datasets } from "../src/datasets";
+import { datasets } from "./datasets.js";
 import { Sigmoid } from "../src/scalar_functions";
 import { Network, Linear, NetworkLayer, ScalarTrain, SimpleNetwork } from "./run_scalar";
 

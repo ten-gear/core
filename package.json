@@ -23,12 +23,9 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "vite",
     "build": "tsc",
-    "build:demo": "vite build",
     "typecheck": "tsc --noEmit",
     "benchmark:backend": "tsx project/benchmark_backend.ts",
-    "preview": "vite preview",
     "test": "vitest"
   },
   "repository": {
@@ -49,11 +46,8 @@
   "homepage": "https://github.com/ten-gear/core#readme",
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "@types/plotly.js": "^3.0.13",
-    "gif.js": "^0.2.0",
     "node-addon-api": "^8.9.2",
     "node-api-headers": "^1.9.0",
-    "plotly.js": "^4.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.2.2",

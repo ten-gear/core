@@ -1,4 +1,4 @@
-import { randomFloat } from "./helperfunctions.js";
+import { randomFloat } from "../src/helperfunctions.js";
 
 function makePts(n: number): [number, number][]{
     let res: [number, number][] = [];

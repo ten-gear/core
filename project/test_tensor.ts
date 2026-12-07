@@ -1,4 +1,4 @@
-import { datasets } from "../src/datasets.js";
+import { datasets } from "./datasets.js";
 import { Linear, Network, TensorTrain } from "./run_tensor.js";
 import { destroyPool } from "../src/fast_ops.js";
 import { initBackend } from "../src/backend/index.js";
