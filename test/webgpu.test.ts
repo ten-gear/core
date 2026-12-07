@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import { setBackendForTesting } from '../src/backend/index.js';
-import { tryCreateWebGpuBackend, WebGpuBackend } from '../src/backend/webgpu/webgpu_backend.js';
+import { dispatch1d, tryCreateWebGpuBackend, WebGpuBackend } from '../src/backend/webgpu/webgpu_backend.js';
 import { Tensor } from '../src/tensor.js';
 import { conv1d, embedding, embeddingBackward, flashAttention, gather, logsoftmax, rope, scatter, softmax, tocontiguous } from '../src/tensor_functions.js';
 import { readStorageAsync, TensorData } from '../src/tensor_data.js';
@@ -11,6 +11,20 @@ function expectClose(actual: ArrayLike<number>, expected: ArrayLike<number>): vo
     expect(actual.length).toBe(expected.length);
     for (let i = 0; i < expected.length; i++) expect(actual[i]).toBeCloseTo(expected[i]!);
 }
+
+describe('WebGPU dispatch1d', () => {
+    test('keeps small workgroup counts 1D and splits counts above the per-dimension limit into 2D', () => {
+        expect(dispatch1d(0)).toEqual([0, 0]);
+        expect(dispatch1d(1)).toEqual([1, 1]);
+        expect(dispatch1d(65535)).toEqual([65535, 1]);
+        expect(dispatch1d(65536)).toEqual([65535, 2]);
+        expect(dispatch1d(65535 * 3 + 1)).toEqual([65535, 4]);
+        expect(dispatch1d(4, 4)).toEqual([4, 1]);
+        expect(dispatch1d(8, 4)).toEqual([4, 2]);
+        expect(dispatch1d(10, 4)).toEqual([4, 3]);
+        expect(() => dispatch1d(17, 4)).toThrow();
+    });
+});
 
 describe.skipIf(!backend)('WebGPU backend', () => {
     beforeAll(() => setBackendForTesting(backend as WebGpuBackend));
@@ -404,5 +418,110 @@ describe.skipIf(!backend)('WebGPU backend', () => {
         expectClose(await readback, [2, 3, 4, 5]);
         const values = await later.toFloat32();
         expect(values.every(Number.isFinite)).toBe(true);
+    });
+
+    test('preserves queue order across batched dispatches, copyFromHost, fill(0), and concurrent readbacks', async () => {
+        const a = backend!.alloc(4);
+        const b = backend!.alloc(4);
+        const out1 = backend!.alloc(4);
+        const out2 = backend!.alloc(4);
+        backend!.copyFromHost(a, new Float32Array([1, 2, 3, 4]));
+        backend!.copyFromHost(b, new Float32Array([10, 20, 30, 40]));
+        // Buffered compute reading `a` and `b` before `copyFromHost` overwrites `a`.
+        backend!.zip('add', out1, [4], [1], a, [4], [1], b, [4], [1]);
+        backend!.copyFromHost(a, new Float32Array([100, 200, 300, 400]));
+        const pooledBuffer = b.buffer;
+        backend!.release(b);
+        const zeroed = backend!.alloc(4, 0);
+        expect(zeroed.buffer).toBe(pooledBuffer);
+        backend!.zip('add', out2, [4], [1], a, [4], [1], zeroed, [4], [1]);
+
+        const [first, second] = await Promise.all([
+            backend!.copyToHostAsync(out1),
+            backend!.copyToHostAsync(out2),
+        ]);
+        expectClose(first, [11, 22, 33, 44]);
+        expectClose(second, [100, 200, 300, 400]);
+
+        backend!.release(a);
+        backend!.release(zeroed);
+        backend!.release(out1);
+        backend!.release(out2);
+    });
+
+    test('runs in-place aligned map and zip without WebGPU validation errors', async () => {
+        backend!.device.pushErrorScope('validation');
+
+        const reluTensor = new Tensor(new TensorData(new Float32Array([-2, 0, 3, -5]), [4]));
+        reluTensor.relu_();
+
+        const left = new Tensor(new TensorData(new Float32Array([1, 2, 3, 4]), [4]));
+        const delta = new Tensor(new TensorData(new Float32Array([10, 20, 30, 40]), [4]));
+        const scale = new Tensor(new TensorData(new Float32Array([2, 0.5, -1, 0]), [4]));
+        left.add_(delta).mul_(scale);
+
+        const selfAlias = new Tensor(new TensorData(new Float32Array([1, -2, 3.5, 4]), [4]));
+        selfAlias.add_(selfAlias);
+
+        const lhs = backend!.alloc(4);
+        const rhs = backend!.alloc(4);
+        backend!.copyFromHost(lhs, new Float32Array([10, 20, 30, 40]));
+        backend!.copyFromHost(rhs, new Float32Array([1, 2, 3, 4]));
+        // Right-operand aliasing with non-commutative sub: rhs = lhs - rhs.
+        backend!.zip('sub', rhs, [4], [1], lhs, [4], [1], rhs, [4], [1]);
+
+        // Non-aligned aliasing (transpose) must fall back to a temporary buffer cleanly.
+        const trans = backend!.alloc(4);
+        backend!.copyFromHost(trans, new Float32Array([1, 2, 3, 4]));
+        backend!.map('neg', trans, [2, 2], [2, 1], trans, [2, 2], [1, 2]);
+
+        await backend!.synchronize();
+        const validationError = await backend!.device.popErrorScope();
+        expect(validationError?.message ?? null).toBeNull();
+
+        expectClose(await reluTensor.toFloat32(), [0, 0, 3, 0]);
+        expectClose(await left.toFloat32(), [22, 11, -33, 0]);
+        expectClose(await selfAlias.toFloat32(), [2, -4, 7, 8]);
+        expectClose(await backend!.copyToHostAsync(rhs), [9, 18, 27, 36]);
+        expectClose(await backend!.copyToHostAsync(trans), [-1, -3, -2, -4]);
+
+        backend!.release(lhs);
+        backend!.release(rhs);
+        backend!.release(trans);
+    });
+
+    test('executes 2D workgroup dispatch above 65,535 workgroups', async () => {
+        const rows = 65536;
+        const host = new Float32Array(rows * 2);
+        for (let r = 0; r < rows; r++) {
+            host[r * 2] = r % 17;
+            host[r * 2 + 1] = 1;
+        }
+        const input = backend!.alloc(rows * 2);
+        const reduced = backend!.alloc(rows);
+        const soft = backend!.alloc(rows * 2);
+        backend!.copyFromHost(input, host);
+
+        backend!.device.pushErrorScope('validation');
+        backend!.reduce('sum', reduced, [rows, 1], [1, 1], input, [rows, 2], [2, 1], 1);
+        backend!.softmax(soft, [rows, 2], [2, 1], input, [rows, 2], [2, 1], 1);
+        await backend!.synchronize();
+        const validationError = await backend!.device.popErrorScope();
+        expect(validationError?.message ?? null).toBeNull();
+
+        const reducedHost = await backend!.copyToHostAsync(reduced);
+        const softHost = await backend!.copyToHostAsync(soft);
+        for (const r of [0, 1, 65534, 65535]) {
+            const x0 = r % 17;
+            expect(reducedHost[r]).toBeCloseTo(x0 + 1);
+            const e0 = Math.exp(x0 - Math.max(x0, 1));
+            const e1 = Math.exp(1 - Math.max(x0, 1));
+            expect(softHost[r * 2]).toBeCloseTo(e0 / (e0 + e1));
+            expect(softHost[r * 2 + 1]).toBeCloseTo(e1 / (e0 + e1));
+        }
+
+        backend!.release(input);
+        backend!.release(reduced);
+        backend!.release(soft);
     });
 });

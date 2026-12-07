@@ -98,8 +98,22 @@ struct Params { size: u32 }
 @group(0) @binding(2) var<uniform> p: Params;
 fn apply(x: f32) -> f32 { ${unaryBody[op]} }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x < p.size) { output_data[gid.x] = apply(input_data[gid.x]); }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) { output_data[gid] = apply(input_data[gid]); }
+}`;
+}
+
+export function inPlaceAlignedMapShader(op: UnaryOp): string {
+    return `
+@group(0) @binding(0) var<storage, read_write> data: array<f32>;
+struct Params { size: u32 }
+@group(0) @binding(1) var<uniform> p: Params;
+fn apply(x: f32) -> f32 { ${unaryBody[op]} }
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) { data[gid] = apply(data[gid]); }
 }`;
 }
 
@@ -111,12 +125,13 @@ export function stridedMapShader(op: UnaryOp): string {
 ${INDEX_HELPERS}
 fn apply(x: f32) -> f32 { ${unaryBody[op]} }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let out_rank = params[1];
     let in_rank = params[2];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, out_rank, &index);
+    to_index(gid, 4u, out_rank, &index);
     let out_pos = index_position(index, ${4 + MAX_DIMS}u, out_rank);
     let in_pos = broadcast_position(index, out_rank, ${4 + MAX_DIMS * 2}u, ${4 + MAX_DIMS * 3}u, in_rank);
     output_data[out_pos] = apply(input_data[in_pos]);
@@ -132,8 +147,43 @@ struct Params { size: u32 }
 @group(0) @binding(3) var<uniform> p: Params;
 fn apply(a: f32, b: f32) -> f32 { ${binaryBody[op]} }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x < p.size) { output_data[gid.x] = apply(a_data[gid.x], b_data[gid.x]); }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) { output_data[gid] = apply(a_data[gid], b_data[gid]); }
+}`;
+}
+
+export type InPlaceZipAlias = 'left' | 'right' | 'both';
+
+export function inPlaceAlignedZipShader(op: BinaryOp, alias: InPlaceZipAlias): string {
+    if (alias === 'both') {
+        return `
+@group(0) @binding(0) var<storage, read_write> data: array<f32>;
+struct Params { size: u32 }
+@group(0) @binding(1) var<uniform> p: Params;
+fn apply(a: f32, b: f32) -> f32 { ${binaryBody[op]} }
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) {
+        let v = data[gid];
+        data[gid] = apply(v, v);
+    }
+}`;
+    }
+    const call = alias === 'left'
+        ? 'apply(output_data[gid], other_data[gid])'
+        : 'apply(other_data[gid], output_data[gid])';
+    return `
+@group(0) @binding(0) var<storage, read_write> output_data: array<f32>;
+@group(0) @binding(1) var<storage, read> other_data: array<f32>;
+struct Params { size: u32 }
+@group(0) @binding(2) var<uniform> p: Params;
+fn apply(a: f32, b: f32) -> f32 { ${binaryBody[op]} }
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) { output_data[gid] = ${call}; }
 }`;
 }
 
@@ -146,13 +196,14 @@ export function stridedZipShader(op: BinaryOp): string {
 ${INDEX_HELPERS}
 fn apply(a: f32, b: f32) -> f32 { ${binaryBody[op]} }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let out_rank = params[1];
     let a_rank = params[2];
     let b_rank = params[3];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, out_rank, &index);
+    to_index(gid, 4u, out_rank, &index);
     let out_pos = index_position(index, ${4 + MAX_DIMS}u, out_rank);
     let a_pos = broadcast_position(index, out_rank, ${4 + MAX_DIMS * 2}u, ${4 + MAX_DIMS * 3}u, a_rank);
     let b_pos = broadcast_position(index, out_rank, ${4 + MAX_DIMS * 4}u, ${4 + MAX_DIMS * 5}u, b_rank);
@@ -170,8 +221,8 @@ ${INDEX_HELPERS}
 var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
 fn apply(a: f32, b: f32) -> f32 { ${body} }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
-    let out_ordinal = wid.x;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let out_ordinal = wid.y * nwg.x + wid.x;
     if (out_ordinal >= params[0]) { return; }
     let rank = params[1];
     let dim = params[2];
@@ -222,12 +273,14 @@ export function softmaxShader(logarithmic: boolean): string {
 ${SOFTMAX_HELPERS}
 var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let row = wid.y * nwg.x + wid.x;
+    if (row >= params[0]) { return; }
     let dim_size = params[1];
     let rank = params[2];
     let dim = params[3];
-    let input_base = softmax_slice_position(wid.x, 4u, ${4 + MAX_DIMS * 2}u, rank, dim);
-    let out_base = softmax_slice_position(wid.x, 4u, ${4 + MAX_DIMS}u, rank, dim);
+    let input_base = softmax_slice_position(row, 4u, ${4 + MAX_DIMS * 2}u, rank, dim);
+    let out_base = softmax_slice_position(row, 4u, ${4 + MAX_DIMS}u, rank, dim);
     let input_stride = params[${4 + MAX_DIMS * 2}u + dim];
     let out_stride = params[${4 + MAX_DIMS}u + dim];
 
@@ -274,13 +327,15 @@ export function softmaxBackwardShader(logarithmic: boolean): string {
 ${SOFTMAX_HELPERS}
 var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let row = wid.y * nwg.x + wid.x;
+    if (row >= params[0]) { return; }
     let dim_size = params[1];
     let rank = params[2];
     let dim = params[3];
-    let grad_input_base = softmax_slice_position(wid.x, 4u, ${4 + MAX_DIMS}u, rank, dim);
-    let grad_output_base = softmax_slice_position(wid.x, 4u, ${4 + MAX_DIMS * 2}u, rank, dim);
-    let out_base = softmax_slice_position(wid.x, 4u, ${4 + MAX_DIMS * 3}u, rank, dim);
+    let grad_input_base = softmax_slice_position(row, 4u, ${4 + MAX_DIMS}u, rank, dim);
+    let grad_output_base = softmax_slice_position(row, 4u, ${4 + MAX_DIMS * 2}u, rank, dim);
+    let out_base = softmax_slice_position(row, 4u, ${4 + MAX_DIMS * 3}u, rank, dim);
     let grad_input_stride = params[${4 + MAX_DIMS}u + dim];
     let grad_output_stride = params[${4 + MAX_DIMS * 2}u + dim];
     let out_stride = params[${4 + MAX_DIMS * 3}u + dim];
@@ -315,14 +370,15 @@ export function ropeShader(backward: boolean): string {
 @group(0) @binding(4) var<storage, read> params: array<u32>;
 ${INDEX_HELPERS}
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let rank = params[1];
     let features = params[2];
     let half = params[3];
     let offset = params[4];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 5u, rank, &index);
+    to_index(gid, 5u, rank, &index);
     let col = index[rank - 1u];
     let first_half = col < half;
     let frequency = select(col - half, col, first_half);
@@ -348,12 +404,12 @@ export const WRITE_TIME_SLICE_SHADER = `
 @group(0) @binding(1) var<storage, read_write> dst_data: array<f32>;
 @group(0) @binding(2) var<storage, read> params: array<u32>;
 @compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) gid: vec3u) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
     let heads = params[1];
     let span = params[2];
     let dim = params[3];
     let count = params[0] * heads * span * dim;
-    let index = gid.x;
+    let index = (wid.y * nwg.x + wid.x) * 64u + tid;
     if (index >= count) { return; }
     let feature = index % dim;
     let after_feature = index / dim;
@@ -380,15 +436,18 @@ var<workgroup> key_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> value_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> score_tile: array<f32, ${ATTENTION_TILE * ATTENTION_TILE}>;
 @compute @workgroup_size(${ATTENTION_TILE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let batches = params[0];
     let heads = params[1];
     let time = params[2];
     let kv_len = params[25];
     let cache_offset = params[26];
     let query_tiles = (time + ${ATTENTION_TILE - 1}u) / ${ATTENTION_TILE}u;
-    let query_tile_index = wid.x % query_tiles;
-    let head = (wid.x / query_tiles) % heads;
-    let batch = wid.x / (query_tiles * heads);
+    let wg = wid.y * nwg.x + wid.x;
+    if (wg >= batches * heads * query_tiles) { return; }
+    let query_tile_index = wg % query_tiles;
+    let head = (wg / query_tiles) % heads;
+    let batch = wg / (query_tiles * heads);
     let query_time = query_tile_index * ${ATTENTION_TILE}u + tid;
     let row_valid = query_time < time;
     let scale = bitcast<f32>(params[4]);
@@ -494,13 +553,16 @@ var<workgroup> grad_out_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> key_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> value_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 @compute @workgroup_size(${ATTENTION_TILE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let batches = params[0];
     let heads = params[1];
     let time = params[2];
     let query_tiles = (time + ${ATTENTION_TILE - 1}u) / ${ATTENTION_TILE}u;
-    let query_tile_index = wid.x % query_tiles;
-    let head = (wid.x / query_tiles) % heads;
-    let batch = wid.x / (query_tiles * heads);
+    let wg = wid.y * nwg.x + wid.x;
+    if (wg >= batches * heads * query_tiles) { return; }
+    let query_tile_index = wg % query_tiles;
+    let head = (wg / query_tiles) % heads;
+    let batch = wg / (query_tiles * heads);
     let query_time = query_tile_index * ${ATTENTION_TILE}u + tid;
     let row_valid = query_time < time;
     let scale = bitcast<f32>(params[4]);
@@ -609,13 +671,16 @@ var<workgroup> query_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> grad_out_tile: array<f32, ${ATTENTION_TILE * headDim}>;
 var<workgroup> delta_tile: array<f32, ${ATTENTION_TILE}>;
 @compute @workgroup_size(${ATTENTION_TILE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let batches = p.dimensions.x;
     let heads = p.dimensions.y;
     let time = p.dimensions.z;
     let key_tiles = (time + ${ATTENTION_TILE - 1}u) / ${ATTENTION_TILE}u;
-    let key_tile_index = wid.x % key_tiles;
-    let head = (wid.x / key_tiles) % heads;
-    let batch = wid.x / (key_tiles * heads);
+    let wg = wid.y * nwg.x + wid.x;
+    if (wg >= batches * heads * key_tiles) { return; }
+    let key_tile_index = wg % key_tiles;
+    let head = (wg / key_tiles) % heads;
+    let batch = wg / (key_tiles * heads);
     let key_time = key_tile_index * ${ATTENTION_TILE}u + tid;
     let row_valid = key_time < time;
     let scale = bitcast<f32>(p.config.x);
@@ -721,13 +786,14 @@ export const GATHER_SHADER = `
 @group(0) @binding(3) var<storage, read> params: array<u32>;
 ${INDEX_HELPERS}
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let out_rank = params[1];
     let indicies_rank = params[2];
     let dim = params[3];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, out_rank, &index);
+    to_index(gid, 4u, out_rank, &index);
     // The output lives at the original coordinate. Replacing dim selects the value.
     let out_pos = index_position(index, ${4 + MAX_DIMS}u, out_rank);
     let gathered = i32(indicies_data[index_position(index, ${4 + MAX_DIMS * 2}u, indicies_rank)]);
@@ -751,13 +817,14 @@ fn atomic_add_f32(index: u32, add: f32) {
     }
 }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let grad_rank = params[1];
     let indicies_rank = params[2];
     let dim = params[3];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, grad_rank, &index);
+    to_index(gid, 4u, grad_rank, &index);
     let grad_pos = index_position(index, ${4 + MAX_DIMS}u, grad_rank);
     let gathered = i32(indicies_data[index_position(index, ${4 + MAX_DIMS * 2}u, indicies_rank)]);
     index[dim] = u32(gathered);
@@ -771,12 +838,13 @@ export const EMBEDDING_CONTIGUOUS_SHADER = `
 struct Params { size: u32, features: u32 }
 @group(0) @binding(3) var<uniform> p: Params;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= p.size) { return; }
-    let row = gid.x / p.features;
-    let col = gid.x % p.features;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= p.size) { return; }
+    let row = gid / p.features;
+    let col = gid % p.features;
     let token = u32(i32(indicies_data[row]));
-    output_data[gid.x] = table_data[token * p.features + col];
+    output_data[gid] = table_data[token * p.features + col];
 }`;
 
 export const EMBEDDING_SHADER = `
@@ -786,12 +854,13 @@ export const EMBEDDING_SHADER = `
 @group(0) @binding(3) var<storage, read> params: array<u32>;
 ${INDEX_HELPERS}
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let out_rank = params[1];
     let indicies_rank = params[2];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, out_rank, &index);
+    to_index(gid, 4u, out_rank, &index);
     let out_pos = index_position(index, ${4 + MAX_DIMS}u, out_rank);
     let token = i32(indicies_data[index_position(index, ${4 + MAX_DIMS * 2}u, indicies_rank)]);
     let feature = index[out_rank - 1u];
@@ -815,12 +884,13 @@ fn atomic_add_f32(index: u32, add: f32) {
     }
 }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= p.size) { return; }
-    let row = gid.x / p.features;
-    let col = gid.x % p.features;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= p.size) { return; }
+    let row = gid / p.features;
+    let col = gid % p.features;
     let token = u32(i32(indicies_data[row]));
-    atomic_add_f32(token * p.features + col, grad_data[gid.x]);
+    atomic_add_f32(token * p.features + col, grad_data[gid]);
 }`;
 
 export const EMBEDDING_BACKWARD_SHADER = `
@@ -839,12 +909,13 @@ fn atomic_add_f32(index: u32, add: f32) {
     }
 }
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= params[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= params[0]) { return; }
     let grad_rank = params[1];
     let indicies_rank = params[2];
     var index: array<u32, ${MAX_DIMS}>;
-    to_index(gid.x, 4u, grad_rank, &index);
+    to_index(gid, 4u, grad_rank, &index);
     let grad_pos = index_position(index, ${4 + MAX_DIMS}u, grad_rank);
     let token = i32(indicies_data[index_position(index, ${4 + MAX_DIMS * 2}u, indicies_rank)]);
     let feature = index[grad_rank - 1u];
@@ -877,8 +948,9 @@ export const LAYERNORM_SHADER = `
 ${LAYERNORM_HELPERS}
 var<workgroup> partial: array<f32, ${WORKGROUP_SIZE}>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
-    let row = wid.x;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let row = wid.y * nwg.x + wid.x;
+    if (row >= params[0]) { return; }
     let features = params[1];
     let rank = params[2];
     let input_base = layernorm_row_position(row, ${4 + MAX_DIMS}u, ${4 + MAX_DIMS * 2}u, rank);
@@ -935,8 +1007,9 @@ ${LAYERNORM_HELPERS}
 var<workgroup> partial_q: array<f32, ${WORKGROUP_SIZE}>;
 var<workgroup> partial_q_x_hat: array<f32, ${WORKGROUP_SIZE}>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32) {
-    let row = wid.x;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let row = wid.y * nwg.x + wid.x;
+    if (row >= params[0]) { return; }
     let features = params[1];
     let rank = params[2];
     let grad_input_base = layernorm_row_position(row, ${4 + MAX_DIMS}u, 4u, rank);
@@ -988,8 +1061,8 @@ export const LAYERNORM_BACKWARD_PARAMS_SHADER = `
 @group(0) @binding(6) var<storage, read> params: array<u32>;
 ${LAYERNORM_HELPERS}
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    let col = gid.x;
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let col = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
     let rows = params[0];
     let features = params[1];
     if (col >= features) { return; }
@@ -1017,8 +1090,9 @@ export const FILL_SHADER = `
 struct Params { size: u32, value: f32 }
 @group(0) @binding(1) var<uniform> p: Params;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x < p.size) { data[gid.x] = p.value; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p.size) { data[gid] = p.value; }
 }`;
 
 export const MATMUL_SHADER = `
@@ -1059,10 +1133,11 @@ export const CONV1D_SHADER = `
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;
 @group(0) @binding(3) var<storage, read> p: array<u32>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
     let total_size = p[0] * p[1] * p[2];
-    if (gid.x >= total_size) { return; }
-    let ow = gid.x % p[2]; let oc = (gid.x / p[2]) % p[1]; let batch = gid.x / (p[1] * p[2]);
+    if (gid >= total_size) { return; }
+    let ow = gid % p[2]; let oc = (gid / p[2]) % p[1]; let batch = gid / (p[1] * p[2]);
     var sum = 0.0;
     for (var ic = 0u; ic < p[3]; ic++) {
         for (var k = 0u; k < p[5]; k++) {
@@ -1085,11 +1160,12 @@ export const CONV2D_SHADER = `
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;
 @group(0) @binding(3) var<storage, read> p: array<u32>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
     let spatial = p[2] * p[3]; let total_size = p[0] * p[1] * spatial;
-    if (gid.x >= total_size) { return; }
-    let ow = gid.x % p[3]; let oh = (gid.x / p[3]) % p[2];
-    let oc = (gid.x / spatial) % p[1]; let batch = gid.x / (p[1] * spatial);
+    if (gid >= total_size) { return; }
+    let ow = gid % p[3]; let oh = (gid / p[3]) % p[2];
+    let oc = (gid / spatial) % p[1]; let batch = gid / (p[1] * spatial);
     var sum = 0.0;
     for (var ic = 0u; ic < p[4]; ic++) {
         for (var kh = 0u; kh < p[7]; kh++) {
@@ -1113,8 +1189,9 @@ export const SGD_SHADER = `
 @group(0) @binding(1) var<storage, read> grad: array<f32>;
 @group(0) @binding(2) var<storage, read> p: array<u32>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x < p[0]) { param[gid.x] -= bitcast<f32>(p[1]) * grad[gid.x]; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid < p[0]) { param[gid] -= bitcast<f32>(p[1]) * grad[gid]; }
 }`;
 
 export const SGD_MOMENTUM_SHADER = `
@@ -1123,12 +1200,13 @@ export const SGD_MOMENTUM_SHADER = `
 @group(0) @binding(2) var<storage, read_write> velocity: array<f32>;
 @group(0) @binding(3) var<storage, read> p: array<u32>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= p[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= p[0]) { return; }
     let lr = bitcast<f32>(p[1]); let beta = bitcast<f32>(p[2]);
-    let next = beta * velocity[gid.x] + (1.0 - beta) * grad[gid.x];
-    velocity[gid.x] = next;
-    param[gid.x] -= lr * next;
+    let next = beta * velocity[gid] + (1.0 - beta) * grad[gid];
+    velocity[gid] = next;
+    param[gid] -= lr * next;
 }`;
 
 export const ADAMW_SHADER = `
@@ -1138,8 +1216,9 @@ export const ADAMW_SHADER = `
 @group(0) @binding(3) var<storage, read_write> v: array<f32>;
 @group(0) @binding(4) var<storage, read> p: array<u32>;
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= p[0]) { return; }
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) tid: u32, @builtin(num_workgroups) nwg: vec3u) {
+    let gid = (wid.y * nwg.x + wid.x) * ${WORKGROUP_SIZE}u + tid;
+    if (gid >= p[0]) { return; }
     let lr = bitcast<f32>(p[1]);
     let beta1 = bitcast<f32>(p[2]);
     let beta2 = bitcast<f32>(p[3]);
@@ -1147,10 +1226,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let weight_decay = bitcast<f32>(p[5]);
     let bias1 = bitcast<f32>(p[6]);
     let bias2 = bitcast<f32>(p[7]);
-    let g = grad[gid.x];
-    let next_m = beta1 * m[gid.x] + (1.0 - beta1) * g;
-    let next_v = beta2 * v[gid.x] + (1.0 - beta2) * g * g;
-    m[gid.x] = next_m;
-    v[gid.x] = next_v;
-    param[gid.x] = param[gid.x] * (1.0 - lr * weight_decay) - lr * (next_m / bias1) / (sqrt(next_v / bias2) + eps);
+    let g = grad[gid];
+    let next_m = beta1 * m[gid] + (1.0 - beta1) * g;
+    let next_v = beta2 * v[gid] + (1.0 - beta2) * g * g;
+    m[gid] = next_m;
+    v[gid] = next_v;
+    param[gid] = param[gid] * (1.0 - lr * weight_decay) - lr * (next_m / bias1) / (sqrt(next_v / bias2) + eps);
 }`;
