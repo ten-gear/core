@@ -1,13 +1,23 @@
 {
   "name": "tengear-darwin-arm64",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "description": "Prebuilt native CPU addon for tengear on macOS arm64.",
   "license": "MIT",
-  "os": ["darwin"],
-  "cpu": ["arm64"],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
   "main": "tengear_native.node",
-  "files": ["tengear_native.node", "*.dylib", "LICENSE"],
-  "publishConfig": { "access": "public" },
+  "files": [
+    "tengear_native.node",
+    "*.dylib",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ten-gear/core.git",

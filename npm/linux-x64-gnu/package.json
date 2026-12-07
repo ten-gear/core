@@ -1,14 +1,27 @@
 {
   "name": "tengear-linux-x64-gnu",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "description": "Prebuilt native CPU addon for tengear on Linux x64 (glibc).",
   "license": "MIT",
-  "os": ["linux"],
-  "cpu": ["x64"],
-  "libc": ["glibc"],
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "libc": [
+    "glibc"
+  ],
   "main": "tengear_native.node",
-  "files": ["tengear_native.node", "*.so", "*.so.*", "LICENSE"],
-  "publishConfig": { "access": "public" },
+  "files": [
+    "tengear_native.node",
+    "*.so",
+    "*.so.*",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ten-gear/core.git",

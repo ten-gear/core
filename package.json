@@ -54,13 +54,13 @@
     "vitest": "^4.1.11"
   },
   "optionalDependencies": {
-    "tengear-darwin-arm64": "0.0.0",
-    "tengear-darwin-x64": "0.0.0",
-    "tengear-linux-arm64-gnu": "0.0.0",
-    "tengear-linux-x64-gnu": "0.0.0",
-    "tengear-linux-x64-gnu-cuda12": "0.0.0",
-    "tengear-win32-x64": "0.0.0",
-    "tengear-win32-x64-cuda12": "0.0.0",
+    "tengear-darwin-arm64": "0.2.0",
+    "tengear-darwin-x64": "0.2.0",
+    "tengear-linux-arm64-gnu": "0.2.0",
+    "tengear-linux-x64-gnu": "0.2.0",
+    "tengear-linux-x64-gnu-cuda12": "0.2.0",
+    "tengear-win32-x64": "0.2.0",
+    "tengear-win32-x64-cuda12": "0.2.0",
     "webgpu": "^0.6.2"
   }
 }

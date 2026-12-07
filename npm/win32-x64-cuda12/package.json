@@ -1,13 +1,25 @@
 {
   "name": "tengear-win32-x64-cuda12",
-  "version": "0.0.0",
+  "version": "0.2.0",
   "description": "Prebuilt native CUDA 12 addon for tengear on Windows x64.",
   "license": "MIT",
-  "os": ["win32"],
-  "cpu": ["x64"],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
   "main": "tengear_native.node",
-  "files": ["tengear_native.node", "*.dll", "!cublas64_*.dll", "!cublasLt64_*.dll", "LICENSE"],
-  "publishConfig": { "access": "public" },
+  "files": [
+    "tengear_native.node",
+    "*.dll",
+    "!cublas64_*.dll",
+    "!cublasLt64_*.dll",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ten-gear/core.git",
