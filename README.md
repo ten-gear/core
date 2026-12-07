@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/wordmark.png" alt="TenGear" width="420">
+  <img src="docs/wordmark.svg" alt="TenGear" width="420">
 </p>
 
 <p align="center">
