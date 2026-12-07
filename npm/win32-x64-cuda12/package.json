@@ -1,6 +1,6 @@
 {
   "name": "tengear-win32-x64-cuda12",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Prebuilt native CUDA 12 addon for tengear on Windows x64.",
   "license": "MIT",
   "os": [
