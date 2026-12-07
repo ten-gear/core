@@ -158,7 +158,12 @@ export interface DeviceBackend {
         query: BackendStorage, queryShape: Shape, queryStride: Stride,
         key: BackendStorage, keyShape: Shape, keyStride: Stride,
         value: BackendStorage, valueShape: Shape, valueStride: Stride,
-        scale: number, causal: boolean,
+        scale: number, causal: boolean, offset: number,
+    ): void;
+    writeTimeSlice(
+        dst: BackendStorage, dstShape: Shape, dstStride: Stride,
+        src: BackendStorage, srcShape: Shape, srcStride: Stride,
+        offset: number,
     ): void;
     attentionBackward(
         gradQuery: BackendStorage, gradQueryShape: Shape, gradQueryStride: Stride,

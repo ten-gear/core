@@ -109,12 +109,17 @@ void logsoftmax_backward(const View& grad_in, const View& grad_out, const View& 
 void rope(const View& out, const View& in, const View& sin, const View& cos, int32_t offset);
 void rope_backward(const View& grad_in, const View& grad_out, const View& sin, const View& cos, int32_t offset);
 
-// Fused scaled dot-product attention for [batch, heads, time, headDim].
-// lse is [batch, heads, time]. No time-by-time probability matrix is stored.
+// Fused scaled dot-product attention. Query, out, and lse share
+// [batch, heads, queryLen, headDim]. Key and value share a time dimension
+// that may be longer than the query. A causal query at local index i sees
+// keys through i + offset. No time-by-time probability matrix is stored.
 void attention(
     const View& out, const View& lse,
     const View& query, const View& key, const View& value,
-    float scale, bool causal);
+    float scale, bool causal, int32_t offset);
+// Copy src [batch, heads, span, dim] into dst [batch, heads, maxSeq, dim]
+// starting at time `offset`. Both views may be strided.
+void write_time_slice(const View& dst, const View& src, int32_t offset);
 void attention_backward(
     const View& grad_query, const View& grad_key, const View& grad_value,
     const View& grad_out, const View& query, const View& key, const View& value,
@@ -208,7 +213,8 @@ void rope_backward(const View& grad_in, const View& grad_out, const View& sin, c
 void attention(
     const View& out, const View& lse,
     const View& query, const View& key, const View& value,
-    float scale, bool causal);
+    float scale, bool causal, int32_t offset);
+void write_time_slice(const View& dst, const View& src, int32_t offset);
 void attention_backward(
     const View& grad_query, const View& grad_key, const View& grad_value,
     const View& grad_out, const View& query, const View& key, const View& value,

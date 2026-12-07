@@ -70,7 +70,13 @@ export type AttentionNative = (
     query: NativeStorage, queryShape: Shape, queryStride: Stride,
     key: NativeStorage, keyShape: Shape, keyStride: Stride,
     value: NativeStorage, valueShape: Shape, valueStride: Stride,
-    scale: number, causal: boolean,
+    scale: number, causal: boolean, offset: number,
+) => void;
+
+export type WriteTimeSliceNative = (
+    dst: NativeStorage, dstShape: Shape, dstStride: Stride,
+    src: NativeStorage, srcShape: Shape, srcStride: Stride,
+    offset: number,
 ) => void;
 
 export type AttentionBackwardNative = (
@@ -174,6 +180,7 @@ export type NativeAddon = {
     ropeBackward: RopeNative;
     attention: AttentionNative;
     attentionBackward: AttentionBackwardNative;
+    writeTimeSlice: WriteTimeSliceNative;
 };
 
 // Set by initBackend(). Keeping this named export preserves the low-level
@@ -194,6 +201,10 @@ function nativePackageSuffix(platform: string, arch: string): string | null {
 
 function warnNative(error: unknown): void {
     if (process.env?.TSGRAD_DEBUG_BACKEND) console.warn('Unable to load native tensor backend', error);
+}
+
+function hasKvCache(addon: NativeAddon): boolean {
+    return typeof addon.writeTimeSlice === 'function';
 }
 
 function cudaReady(addon: NativeAddon): boolean {
@@ -223,7 +234,10 @@ export async function loadNativeAddon(): Promise<NativeAddon | null> {
     const addonPath = fileURLToPath(new URL(addonRelativePath, import.meta.url));
     if (existsSync(addonPath)) {
         try {
-            native = require(addonPath) as NativeAddon;
+            const loaded = require(addonPath) as NativeAddon;
+            if (!hasKvCache(loaded))
+                throw new Error(`${addonPath} does not export writeTimeSlice`);
+            native = loaded;
             return native;
         } catch (error) {
             warnNative(error);
@@ -236,7 +250,7 @@ export async function loadNativeAddon(): Promise<NativeAddon | null> {
     const cudaName = `tengear-${suffix}-cuda12`;
     try {
         const cuda = require(cudaName) as NativeAddon;
-        if (cudaReady(cuda)) {
+        if (cudaReady(cuda) && hasKvCache(cuda)) {
             native = cuda;
             return native;
         }
@@ -245,7 +259,10 @@ export async function loadNativeAddon(): Promise<NativeAddon | null> {
     }
 
     try {
-        native = require(`tengear-${suffix}`) as NativeAddon;
+        const loaded = require(`tengear-${suffix}`) as NativeAddon;
+        if (!hasKvCache(loaded))
+            throw new Error(`tengear-${suffix} does not export writeTimeSlice`);
+        native = loaded;
         return native;
     } catch (error) {
         warnNative(error);

@@ -12,6 +12,16 @@ export type TensorBuffer = BackendStorage;
 export type UserShape = number[];
 export type UserStrides = number[];
 
+function addressedLength(shape: Shape, strides: Stride): number {
+    let last = 0;
+    for (let i = 0; i < shape.length; i++) {
+        const size = shape[i]!;
+        if (size === 0) return 0;
+        last += (size - 1) * strides[i]!;
+    }
+    return last + 1;
+}
+
 export function indexToPosition(index: Index, strides: Stride): number{
     return sum(zipWith(mul)(index, strides));
 }
@@ -106,7 +116,11 @@ export class TensorData{
             this._ownsStorage = true;
         } else {
             if (!backend.isStorage(storage)) throw new Error(`Storage does not belong to the active ${backend.kind} backend`);
-            if (storage instanceof Float32Array && storage.length !== this.size) throw "_storage.length not equal to this.size";
+            if (storage instanceof Float32Array && storage.length !== this.size) {
+                const needed = addressedLength(this._shape, this._stride);
+                if (ownsStorage || storage.length < needed)
+                    throw "_storage.length not equal to this.size";
+            }
             this._storage = storage;
         }
     }

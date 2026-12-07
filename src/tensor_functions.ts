@@ -5,7 +5,7 @@ import * as operators from "./operators.js";
 // swap out if wanted, tensor_ops has non-multithreaded, the fastTensor stuff is multithreaded
 //import { tensorMap, tensorZip, tensorReduce } from "./tensor_ops.js";
 //import {/*fastTensorMap as tensorMap, fastTensorZip as tensorZip, fastTensorReduce as tensorReduce, fastMatMul as matMul,*/ fastConv1d as tensorConv1d, fastConv2d as tensorConv2d} from "./fast_ops.js";
-import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward } from "./native_ops.js"
+import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward, tensorWriteTimeSlice } from "./native_ops.js"
 import { randomFloat } from "./helperfunctions.js";
 
 export function neg(a: TensorData): TensorData{
@@ -429,27 +429,34 @@ export type FlashAttentionForwardResult = {
 
 function validateFlashAttention(
     query: TensorData, key: TensorData, value: TensorData, scale: number,
+    causal: boolean, offset: number,
 ): void {
-    if (query.dims !== 4)
+    if (query.dims !== 4 || key.dims !== 4 || value.dims !== 4)
         throw new Error('flashAttention expects rank-4 [batch, heads, time, headDim] inputs');
-    const sameShape = (other: TensorData): boolean =>
-        other.dims === query.dims
-        && other._shape.every((size, index) => size === query._shape[index]);
-    if (!sameShape(key) || !sameShape(value))
-        throw new Error('flashAttention expects query, key, and value to have the same shape');
+    const sameShape = (left: TensorData, right: TensorData): boolean =>
+        left._shape.every((size, index) => size === right._shape[index]);
+    if (!sameShape(value, key))
+        throw new Error('flashAttention expects key and value to have the same shape');
     const [batches, heads, time, headDim] = query._shape;
-    if (batches! <= 0 || heads! <= 0 || time! <= 0)
+    const kvLen = key._shape[2]!;
+    if (key._shape[0] !== batches || key._shape[1] !== heads || key._shape[3] !== headDim)
+        throw new Error('flashAttention key batch, heads, and head dimension must match the query');
+    if (batches! <= 0 || heads! <= 0 || time! <= 0 || kvLen <= 0)
         throw new Error('flashAttention requires non-empty batch, head, and time dimensions');
     if (headDim !== 32 && headDim !== 64 && headDim !== 128)
         throw new Error('flashAttention supports head dimensions 32, 64, and 128');
     if (!Number.isFinite(scale)) throw new Error('flashAttention expects a finite scale');
+    if (!Number.isInteger(offset) || offset < 0)
+        throw new Error('flashAttention expects a non-negative integer offset');
+    if (causal && offset + time! > kvLen)
+        throw new Error('flashAttention causal offset does not fit the key prefix');
 }
 
 export function flashAttentionData(
     query: TensorData, key: TensorData, value: TensorData,
-    scale: number, causal: boolean,
+    scale: number, causal: boolean, offset = 0,
 ): FlashAttentionForwardResult {
-    validateFlashAttention(query, key, value, scale);
+    validateFlashAttention(query, key, value, scale, causal, offset);
     const output = TensorData.empty(query.shape);
     const lse = TensorData.empty([query._shape[0]!, query._shape[1]!, query._shape[2]!]);
     tensorAttention(
@@ -458,7 +465,7 @@ export function flashAttentionData(
         query._storage, query._shape, query._stride,
         key._storage, key._shape, key._stride,
         value._storage, value._shape, value._stride,
-        scale, causal,
+        scale, causal, offset,
     );
     return { output, lse };
 }
@@ -469,7 +476,9 @@ export function flashAttentionBackward(
     output: TensorData, lse: TensorData,
     scale: number, causal: boolean,
 ): [TensorData, TensorData, TensorData] {
-    validateFlashAttention(query, key, value, scale);
+    validateFlashAttention(query, key, value, scale, causal, 0);
+    if (key._shape[2] !== query._shape[2])
+        throw new Error('flashAttention backward expects query, key, and value to have the same length');
     const gradQuery = TensorData.empty(query.shape);
     const gradKey = TensorData.empty(key.shape);
     const gradValue = TensorData.empty(value.shape);
@@ -586,10 +595,36 @@ export function rope(input: Tensor, sin: Tensor, cos: Tensor, offset: number = 0
 
 export function flashAttention(
     query: Tensor, key: Tensor, value: Tensor,
-    causal: boolean = false, scale?: number,
+    causal: boolean = false, scale?: number, offset = 0,
 ): Tensor {
     const resolvedScale = scale ?? 1 / Math.sqrt(query.shape()[query.dims() - 1]!);
-    return Tensor.apply(FlashAttention(resolvedScale, causal), query, key, value);
+    return Tensor.apply(FlashAttention(resolvedScale, causal, offset), query, key, value);
+}
+
+// The filled prefix of a [batch, heads, maxSeq, dim] buffer starts at time 0,
+// so the same storage and strides describe it with a shorter time axis.
+export function timePrefix(buffer: TensorData, filled: number): TensorData {
+    if (buffer.dims !== 4) throw new Error("timePrefix expects a rank-4 buffer");
+    const [batch, heads, maxSeq, dim] = buffer.shape;
+    if (!Number.isInteger(filled) || filled < 0 || filled > maxSeq)
+        throw new Error("timePrefix is outside the buffer");
+    return TensorData.share(buffer._storage, [batch, heads, filled, dim], buffer._stride);
+}
+
+export function writeTimeSlice(destination: TensorData, source: TensorData, offset: number): void {
+    if (destination.dims !== 4 || source.dims !== 4)
+        throw new Error("writeTimeSlice expects rank-4 [batch, heads, time, dim] tensors");
+    const [batch, heads, span, dim] = source.shape;
+    const [dstBatch, dstHeads, maxSeq, dstDim] = destination.shape;
+    if (batch !== dstBatch || heads !== dstHeads || dim !== dstDim)
+        throw new Error("writeTimeSlice batch, heads, and dim must match");
+    if (!Number.isInteger(offset) || offset < 0 || offset + span > maxSeq)
+        throw new Error("writeTimeSlice offset is outside the destination");
+    tensorWriteTimeSlice(
+        destination._storage, destination._shape, destination._stride,
+        source._storage, source._shape, source._stride,
+        offset,
+    );
 }
 
 export class Neg extends TensorFunction{
@@ -910,10 +945,10 @@ export function RoPE(offset: number = 0): typeof TensorFunction {
     };
 }
 
-export function FlashAttention(scale: number, causal: boolean = false): typeof TensorFunction {
+export function FlashAttention(scale: number, causal: boolean = false, offset = 0): typeof TensorFunction {
     return class extends TensorFunction {
         static forward(ctx: Context, query: Tensor, key: Tensor, value: Tensor): Tensor {
-            const result = flashAttentionData(query.data, key.data, value.data, scale, causal);
+            const result = flashAttentionData(query.data, key.data, value.data, scale, causal, offset);
             const output = new Tensor(result.output);
             if (ctx.noGrad) {
                 result.lse.release();

@@ -711,9 +711,10 @@ export class CpuBackend implements DeviceBackend {
         queryStorage: BackendStorage, queryShape: Shape, queryStride: Stride,
         keyStorage: BackendStorage, keyShape: Shape, keyStride: Stride,
         valueStorage: BackendStorage, valueShape: Shape, valueStride: Stride,
-        scale: number, causal: boolean): void {
-        const [batches, heads, time, headDim] = this.attentionDimensions(
-            outShape, lseShape, queryShape, keyShape, valueShape, scale, 'attention');
+        scale: number, causal: boolean, offset: number): void {
+        const [batches, heads, time, headDim] = this.attentionPrefix(
+            outShape, lseShape, queryShape, keyShape, valueShape, scale, causal, offset);
+        const kvLen = keyShape[2]!;
         const output = host(outStorage), lse = host(lseStorage);
         const query = host(queryStorage), key = host(keyStorage), value = host(valueStorage);
 
@@ -723,7 +724,7 @@ export class CpuBackend implements DeviceBackend {
                     const accumulator = new Float32Array(headDim);
                     let maximum = -Infinity;
                     let denominator = 0;
-                    const keyLimit = causal ? queryTime + 1 : time;
+                    const keyLimit = causal ? queryTime + offset + 1 : kvLen;
                     for (let keyTime = 0; keyTime < keyLimit; keyTime++) {
                         let dot = 0;
                         for (let feature = 0; feature < headDim; feature++)
@@ -745,6 +746,58 @@ export class CpuBackend implements DeviceBackend {
                             accumulator[feature]! / denominator;
                     lse[batch * lseStride[0]! + head * lseStride[1]! + queryTime * lseStride[2]!] =
                         maximum + Math.log(denominator);
+                }
+            }
+        }
+    }
+
+    private attentionPrefix(
+        outShape: Shape, lseShape: Shape,
+        queryShape: Shape, keyShape: Shape, valueShape: Shape,
+        scale: number, causal: boolean, offset: number,
+    ): [number, number, number, number] {
+        if (queryShape.length !== 4 || keyShape.length !== 4 || valueShape.length !== 4)
+            throw new Error('attention expects rank-4 [batch, heads, time, headDim] inputs');
+        if (!sameShape(outShape, queryShape) || !sameShape(valueShape, keyShape))
+            throw new Error('attention input/output shape mismatch');
+        const [batches, heads, time, headDim] = queryShape as [number, number, number, number];
+        const kvLen = keyShape[2]!;
+        if (keyShape[0] !== batches || keyShape[1] !== heads || keyShape[3] !== headDim)
+            throw new Error('attention key batch, heads, and head dimension must match the query');
+        if (batches <= 0 || heads <= 0 || time <= 0 || kvLen <= 0)
+            throw new Error('attention requires non-empty batch, head, and time dimensions');
+        if (headDim !== 32 && headDim !== 64 && headDim !== 128)
+            throw new Error('attention supports head dimensions 32, 64, and 128');
+        if (lseShape.length !== 3
+            || lseShape[0] !== batches || lseShape[1] !== heads || lseShape[2] !== time)
+            throw new Error('attention expects lse shape [batch, heads, time]');
+        if (!Number.isFinite(scale)) throw new Error('attention expects a finite scale');
+        if (!Number.isInteger(offset) || offset < 0)
+            throw new Error('attention expects a non-negative integer offset');
+        if (causal && offset + time > kvLen)
+            throw new Error('attention causal offset does not fit the key prefix');
+        return [batches, heads, time, headDim];
+    }
+
+    writeTimeSlice(
+        dstStorage: BackendStorage, dstShape: Shape, dstStride: Stride,
+        srcStorage: BackendStorage, srcShape: Shape, srcStride: Stride,
+        offset: number): void {
+        if (dstShape.length !== 4 || srcShape.length !== 4)
+            throw new Error('writeTimeSlice expects rank-4 tensors');
+        const [batch, heads, span, dim] = srcShape as [number, number, number, number];
+        if (dstShape[0] !== batch || dstShape[1] !== heads || dstShape[3] !== dim)
+            throw new Error('writeTimeSlice batch, heads, and dim must match');
+        if (!Number.isInteger(offset) || offset < 0 || offset + span > dstShape[2]!)
+            throw new Error('writeTimeSlice offset is outside the destination');
+        const destination = host(dstStorage);
+        const source = host(srcStorage);
+        for (let b = 0; b < batch; b++) {
+            for (let h = 0; h < heads; h++) {
+                for (let t = 0; t < span; t++) {
+                    for (let d = 0; d < dim; d++)
+                        destination[position4(dstStride, b, h, offset + t, d)] =
+                            source[position4(srcStride, b, h, t, d)]!;
                 }
             }
         }

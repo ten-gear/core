@@ -2,7 +2,7 @@ import { randomFloat } from "./helperfunctions.js";
 import { Parameter } from "./module.js";
 import { Layer } from "./model.js";
 import { Tensor } from "./tensor.js";
-import { flashAttention, logsoftmax, maxpool2d, rope, rparam, dropout } from "./tensor_functions.js";
+import { flashAttention, logsoftmax, maxpool2d, rope, rparam, dropout, timePrefix, writeTimeSlice } from "./tensor_functions.js";
 import { Shape, TensorData, writeStorage } from "./tensor_data.js";
 
 export type WeightInit = (fanIn: number, shape: Shape) => Tensor;
@@ -252,6 +252,12 @@ export class LayerNorm extends Layer {
     }
 }
 
+export type KvSlot = {
+    key: TensorData;
+    value: TensorData;
+    length: number;
+};
+
 export class MHAFlashAttention extends Layer {
     readonly nHead: number;
     readonly headDim: number;
@@ -280,13 +286,24 @@ export class MHAFlashAttention extends Layer {
         this.out = new Linear(nEmbd, nEmbd, outInit);
         this.rope = new RoPE(maxSeq, this.headDim);
     }
-    forward(input: Tensor, offset = 0): Tensor {
+    forward(input: Tensor, offset = 0, cache?: KvSlot): Tensor {
         const [batch, time, nEmbd] = input.shape();
+        const origin = cache?.length ?? offset;
         const heads = (x: Tensor) =>  x.view(batch, time, this.nHead, this.headDim).permute(0, 2, 1, 3);
-        let q = this.rope.forward(heads(this.q.forward(input)), offset);
-        let k = this.rope.forward(heads(this.k.forward(input)), offset);
+        const q = this.rope.forward(heads(this.q.forward(input)), origin);
+        const k = this.rope.forward(heads(this.k.forward(input)), origin);
         const v = heads(this.v.forward(input));
-        const context = flashAttention(q, k, v, true);
+        let key = k;
+        let value = v;
+        let attentionOffset = 0;
+        if (cache !== undefined) {
+            writeTimeSlice(cache.key, k.data, origin);
+            writeTimeSlice(cache.value, v.data, origin);
+            key = new Tensor(timePrefix(cache.key, origin + time));
+            value = new Tensor(timePrefix(cache.value, origin + time));
+            attentionOffset = origin;
+        }
+        const context = flashAttention(q, key, value, true, undefined, attentionOffset);
         const mixed = context.permute(0, 2, 1, 3).tocontiguous().view(batch, time, nEmbd);
         return dropout(this.out.forward(mixed), this.dropoutRate, !this.training);
     }

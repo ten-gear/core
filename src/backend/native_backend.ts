@@ -264,14 +264,25 @@ export class NativeBackend implements DeviceBackend {
         query: BackendStorage, queryShape: Shape, queryStride: Stride,
         key: BackendStorage, keyShape: Shape, keyStride: Stride,
         value: BackendStorage, valueShape: Shape, valueStride: Stride,
-        scale: number, causal: boolean): void {
+        scale: number, causal: boolean, offset: number): void {
         this.addon.attention(
             nativeStorage(out), outShape, outStride,
             nativeStorage(lse), lseShape, lseStride,
             nativeStorage(query), queryShape, queryStride,
             nativeStorage(key), keyShape, keyStride,
             nativeStorage(value), valueShape, valueStride,
-            scale, causal,
+            scale, causal, offset,
+        );
+    }
+
+    writeTimeSlice(
+        dst: BackendStorage, dstShape: Shape, dstStride: Stride,
+        src: BackendStorage, srcShape: Shape, srcStride: Stride,
+        offset: number): void {
+        this.addon.writeTimeSlice(
+            nativeStorage(dst), dstShape, dstStride,
+            nativeStorage(src), srcShape, srcStride,
+            offset,
         );
     }
 

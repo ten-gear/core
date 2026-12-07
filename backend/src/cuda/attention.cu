@@ -512,7 +512,7 @@ __global__ void attention_forward_kernel(
     const float* query, Layout query_layout,
     const float* key, Layout key_layout,
     const float* value, Layout value_layout,
-    float scale, bool causal
+    float scale, bool causal, int32_t offset
 ) {
     constexpr int32_t BR = Tile<HeadDim>::BR;
     constexpr int32_t BC = Tile<HeadDim>::BC;
@@ -527,9 +527,10 @@ __global__ void attention_forward_kernel(
     __shared__ float row_sum[BR];
     __shared__ float row_rescale[BR];
 
-    const int32_t time = query_layout.shape[2];
+    const int32_t query_len = query_layout.shape[2];
+    const int32_t kv_len = key_layout.shape[2];
     const int32_t heads = query_layout.shape[1];
-    const int32_t query_tiles = (time + BR - 1) / BR;
+    const int32_t query_tiles = (query_len + BR - 1) / BR;
     const int32_t query_tile_index = blockIdx.x % query_tiles;
     const int32_t head = (blockIdx.x / query_tiles) % heads;
     const int32_t batch = blockIdx.x / (query_tiles * heads);
@@ -537,7 +538,7 @@ __global__ void attention_forward_kernel(
     const int32_t query_last = query_start + BR - 1;
     const int32_t tid = threadIdx.x;
 
-    load_rows<HeadDim, BR>(query_tile, query, query_layout, batch, head, query_start, time);
+    load_rows<HeadDim, BR>(query_tile, query, query_layout, batch, head, query_start, query_len);
     if (tid < BR) {
         row_maximum[tid] = -CUDART_INF_F;
         row_sum[tid] = 0.0f;
@@ -552,12 +553,12 @@ __global__ void attention_forward_kernel(
         acc[i] = 0.0f;
     __syncthreads();
 
-    for (int32_t key_start = 0; key_start < time; key_start += BC) {
-        if (causal && key_start > query_last)
+    for (int32_t key_start = 0; key_start < kv_len; key_start += BC) {
+        if (causal && key_start > query_last + offset)
             break;
-        const bool diagonal = causal && (key_start + BC - 1 >= query_start);
+        const bool diagonal = causal && (key_start + BC - 1 >= query_start + offset);
 
-        load_transposed<HeadDim, BC, KT>(pack, key, key_layout, batch, head, key_start, time);
+        load_transposed<HeadDim, BC, KT>(pack, key, key_layout, batch, head, key_start, kv_len);
         __syncthreads();
         gemm_dots<HeadDim, BR, BC, KT>(query_tile, pack, scores);
 
@@ -568,7 +569,7 @@ __global__ void attention_forward_kernel(
             const int32_t query_time = query_start + row;
             const int32_t key_time = key_start + column;
             float score = scores[row * BC + column] * scale;
-            if (query_time >= time || key_time >= time || (diagonal && key_time > query_time))
+            if (query_time >= query_len || key_time >= kv_len || (diagonal && key_time > query_time + offset))
                 score = -CUDART_INF_F;
             scores[row * BC + column] = score;
         }
@@ -577,7 +578,7 @@ __global__ void attention_forward_kernel(
         if (tid < BR) {
             const int32_t query_time = query_start + tid;
             float tile_maximum = -CUDART_INF_F;
-            if (query_time < time) {
+            if (query_time < query_len) {
                 for (int32_t key = 0; key < BC; key++)
                     tile_maximum = fmaxf(tile_maximum, scores[tid * BC + key]);
             }
@@ -588,7 +589,7 @@ __global__ void attention_forward_kernel(
             row_rescale[tid] = rescale;
 
             float tile_sum = 0.0f;
-            if (query_time < time) {
+            if (query_time < query_len) {
                 for (int32_t key = 0; key < BC; key++) {
                     const float score = scores[tid * BC + key];
                     const float probability = score == -CUDART_INF_F ? 0.0f : expf(score - next);
@@ -605,7 +606,7 @@ __global__ void attention_forward_kernel(
             acc[i] *= row_rescale[out_row[i]];
 
         // pack's transposed key is consumed. Reuse it as row-major V.
-        load_row_major<HeadDim, BC>(pack, value, value_layout, batch, head, key_start, time);
+        load_row_major<HeadDim, BC>(pack, value, value_layout, batch, head, key_start, kv_len);
         __syncthreads();
         accumulate_outer<HeadDim, BC, N>(acc, out_row, feature, scores, pack, 1.0f);
         __syncthreads();
@@ -614,7 +615,7 @@ __global__ void attention_forward_kernel(
     #pragma unroll
     for (int32_t i = 0; i < N; i++) {
         const int32_t query_time = query_start + out_row[i];
-        if (query_time < time) {
+        if (query_time < query_len) {
             const float denominator = row_sum[out_row[i]];
             out[position4(out_layout, batch, head, query_time, feature)] =
                 denominator == 0.0f ? 0.0f : acc[i] / denominator;
@@ -622,7 +623,7 @@ __global__ void attention_forward_kernel(
     }
     if (tid < BR) {
         const int32_t query_time = query_start + tid;
-        if (query_time < time)
+        if (query_time < query_len)
             lse[position3(lse_layout, batch, head, query_time)] =
                 row_maximum[tid] + logf(row_sum[tid]);
     }
@@ -809,7 +810,7 @@ template <int32_t HeadDim>
 void launch_forward(
     const View& out, const View& lse,
     const View& query, const View& key, const View& value,
-    float scale, bool causal
+    float scale, bool causal, int32_t offset
 ) {
     constexpr int32_t BR = Tile<HeadDim>::BR;
     const int32_t tiles = (query.shape[2] + BR - 1) / BR;
@@ -820,7 +821,7 @@ void launch_forward(
         static_cast<cudaStream_t>(ctx.getStream())>>>(
         out.data, layout_from(out), lse.data, layout_from(lse),
         query.data, layout_from(query), key.data, layout_from(key),
-        value.data, layout_from(value), scale, causal);
+        value.data, layout_from(value), scale, causal, offset);
     ctx.checkLastError();
 }
 
@@ -892,7 +893,7 @@ void launch_backward(
 void attention(
     const View& out, const View& lse,
     const View& query, const View& key, const View& value,
-    float scale, bool causal
+    float scale, bool causal, int32_t offset
 ) {
     require_rank(out, "attention", "out");
     require_rank(lse, "attention", "lse");
@@ -900,11 +901,43 @@ void attention(
     require_rank(key, "attention", "key");
     require_rank(value, "attention", "value");
     switch (query.shape[3]) {
-        case 32: launch_forward<32>(out, lse, query, key, value, scale, causal); break;
-        case 64: launch_forward<64>(out, lse, query, key, value, scale, causal); break;
-        case 128: launch_forward<128>(out, lse, query, key, value, scale, causal); break;
+        case 32: launch_forward<32>(out, lse, query, key, value, scale, causal, offset); break;
+        case 64: launch_forward<64>(out, lse, query, key, value, scale, causal, offset); break;
+        case 128: launch_forward<128>(out, lse, query, key, value, scale, causal, offset); break;
         default: throw std::runtime_error("CUDA attention received an unsupported head dimension");
     }
+}
+
+__global__ void write_time_slice_kernel(
+    float* dst, Layout dst_layout, const float* src, Layout src_layout, int32_t offset
+) {
+    const int32_t span = src_layout.shape[2];
+    const int32_t dim = src_layout.shape[3];
+    const int32_t heads = src_layout.shape[1];
+    const int32_t count = src_layout.shape[0] * heads * span * dim;
+    for (int32_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count; index += blockDim.x * gridDim.x) {
+        int32_t rest = index;
+        const int32_t feature = rest % dim;
+        rest /= dim;
+        const int32_t time = rest % span;
+        rest /= span;
+        const int32_t head = rest % heads;
+        const int32_t batch = rest / heads;
+        dst[position4(dst_layout, batch, head, offset + time, feature)] =
+            src[position4(src_layout, batch, head, time, feature)];
+    }
+}
+
+void write_time_slice(const View& dst, const View& src, int32_t offset) {
+    const int32_t count = src.shape[0] * src.shape[1] * src.shape[2] * src.shape[3];
+    if (count <= 0) return;
+    const int32_t threads = 256;
+    int32_t blocks = (count + threads - 1) / threads;
+    if (blocks > 2048) blocks = 2048;
+    Context& ctx = Context::get();
+    write_time_slice_kernel<<<blocks, threads, 0, static_cast<cudaStream_t>(ctx.getStream())>>>(
+        dst.data, layout_from(dst), src.data, layout_from(src), offset);
+    ctx.checkLastError();
 }
 
 void attention_backward(
