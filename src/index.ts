@@ -10,7 +10,8 @@ export { Parameter, Module } from './module.js';
 export { Layer, Model, Sequential } from './model.js';
 export { Tensor, tensorScope } from './tensor.js';
 export { TensorData, readStorage, readStorageAsync, writeStorage } from './tensor_data.js';
-export type { Shape, Stride, UserShape } from './tensor_data.js';
+export type { Shape, Stride, TensorBuffer, UserShape } from './tensor_data.js';
+export { logsoftmax } from './tensor_functions.js';
 export {
     Conv2d,
     Embedding,
@@ -28,5 +29,6 @@ export {
     normalParameter,
     ropeFrequencies,
 } from './layers.js';
-export type { WeightInit } from './layers.js';
+export type { KvSlot, WeightInit } from './layers.js';
 export { AdamW, Optimizer, SGD, SGDMomentum } from './optim.js';
+export { Scalar } from './scalar.js';
