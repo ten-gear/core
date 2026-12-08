@@ -1,6 +1,6 @@
 {
   "name": "tengear-linux-arm64-gnu",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Prebuilt native CPU addon for tengear on Linux arm64 (glibc).",
   "license": "MIT",
   "os": [

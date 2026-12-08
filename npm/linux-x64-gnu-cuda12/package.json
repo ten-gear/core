@@ -1,6 +1,6 @@
 {
   "name": "tengear-linux-x64-gnu-cuda12",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Prebuilt native CUDA 12 addon for tengear on Linux x64 (glibc).",
   "license": "MIT",
   "os": [

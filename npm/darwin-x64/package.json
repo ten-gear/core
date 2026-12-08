@@ -1,6 +1,6 @@
 {
   "name": "tengear-darwin-x64",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Prebuilt native CPU addon for tengear on macOS x64.",
   "license": "MIT",
   "os": [
