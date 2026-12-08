@@ -1,6 +1,7 @@
 import { describe, test, expect, vi } from "vitest"
 import { Tensor, tensorScope } from "../src/tensor.js"
-import { readStorage, TensorData } from "../src/tensor_data";
+import { readStorage, TensorData, writeStorage } from "../src/tensor_data";
+import { Linear } from "../src/layers.js";
 import { conv1d, conv2d, embedding, embeddingBackward, logsoftmax, scatter, softmax, tocontiguous } from "../src/tensor_functions.js";
 import { fastConv1d, fastConv2d } from "../src/fast_ops.js";
 import { loadNativeAddon, native } from "../src/native.js";
@@ -192,6 +193,153 @@ test("Native matmul supports strided and batched layouts", () => {
     for (const storage of [transposedA, b, out, batchA, batchB, batchOut])
         native.release(storage);
 });
+
+test("Linear adds bias inside the product and keeps the same gradients", () => {
+    const inputValues = [1, 2, 3, 4, 5, 6];
+    const weightValues = [7, 8, 9, 10, 11, 12];
+    const biasValues = [1, -2];
+    const layer = new Linear(3, 2);
+    const weight = layer.weights.value as Tensor;
+    const bias = layer.bias.value as Tensor;
+    writeStorage(weight.data._storage, weightValues);
+    writeStorage(bias.data._storage, biasValues);
+
+    const input = new Tensor(new TensorData(Float32Array.from(inputValues), [2, 3]));
+    input._requiresGrad(true);
+    const output = layer.forward(input);
+    expect(output.shape()).toEqual([2, 2]);
+    expectClose(readStorage(output.data._storage), [59, 62, 140, 152]);
+    output.backward();
+
+    const refInput = new Tensor(new TensorData(Float32Array.from(inputValues), [2, 3]));
+    const refWeight = new Tensor(new TensorData(Float32Array.from(weightValues), [3, 2]));
+    const refBias = new Tensor(new TensorData(Float32Array.from(biasValues), [2]));
+    refInput._requiresGrad(true);
+    refWeight._requiresGrad(true);
+    refBias._requiresGrad(true);
+    refInput.matmul(refWeight).add(refBias).backward();
+
+    expectClose(readStorage(input.grad!.data._storage), readStorage(refInput.grad!.data._storage));
+    expectClose(readStorage(weight.grad!.data._storage), readStorage(refWeight.grad!.data._storage));
+    expectClose(readStorage(bias.grad!.data._storage), readStorage(refBias.grad!.data._storage));
+
+    const row = new Tensor(new TensorData(Float32Array.from([1, 2, 3]), [1, 3]));
+    const rowLayer = new Linear(3, 2);
+    writeStorage((rowLayer.weights.value as Tensor).data._storage, weightValues);
+    writeStorage((rowLayer.bias.value as Tensor).data._storage, biasValues);
+    expectClose(readStorage(rowLayer.forward(row).data._storage), [59, 62]);
+
+    const wideValues = [1, 2, 3, 4];
+    const wideWeight = [1, 0, -1, 2, 1, 0, 0, 1, 1, 1];
+    const wideBias = [1, 2, 3, 4, 5];
+    const wide = new Linear(2, 5);
+    writeStorage((wide.weights.value as Tensor).data._storage, wideWeight);
+    writeStorage((wide.bias.value as Tensor).data._storage, wideBias);
+    const wideInput = new Tensor(new TensorData(Float32Array.from(wideValues), [2, 2]));
+    wideInput._requiresGrad(true);
+    const wideOutput = wide.forward(wideInput);
+    expect(wideOutput.shape()).toEqual([2, 5]);
+    const wideRefInput = new Tensor(new TensorData(Float32Array.from(wideValues), [2, 2]));
+    const wideRefWeight = new Tensor(new TensorData(Float32Array.from(wideWeight), [2, 5]));
+    const wideRefBias = new Tensor(new TensorData(Float32Array.from(wideBias), [5]));
+    wideRefInput._requiresGrad(true);
+    wideRefWeight._requiresGrad(true);
+    wideRefBias._requiresGrad(true);
+    const wideRef = wideRefInput.matmul(wideRefWeight).add(wideRefBias);
+    expectClose(readStorage(wideOutput.data._storage), readStorage(wideRef.data._storage));
+    wideOutput.backward();
+    wideRef.backward();
+    expectClose(readStorage(wideInput.grad!.data._storage), readStorage(wideRefInput.grad!.data._storage));
+    expectClose(readStorage((wide.weights.value as Tensor).grad!.data._storage), readStorage(wideRefWeight.grad!.data._storage));
+    expectClose(readStorage((wide.bias.value as Tensor).grad!.data._storage), readStorage(wideRefBias.grad!.data._storage));
+
+    const batched = new Tensor(new TensorData(Float32Array.from([1, 2, 3, 4, 5, 6, 1, 0, 1, 0, 1, 0]), [2, 2, 3]));
+    const batchedLayer = new Linear(3, 2);
+    writeStorage((batchedLayer.weights.value as Tensor).data._storage, weightValues);
+    writeStorage((batchedLayer.bias.value as Tensor).data._storage, biasValues);
+    const batchedOut = batchedLayer.forward(batched);
+    expect(batchedOut.shape()).toEqual([2, 2, 2]);
+    const flatRef = new Tensor(new TensorData(Float32Array.from(readStorage(batched.data._storage)), [4, 3]))
+        .matmul(new Tensor(new TensorData(Float32Array.from(weightValues), [3, 2])))
+        .add(new Tensor(new TensorData(Float32Array.from(biasValues), [2])));
+    expectClose(readStorage(batchedOut.data._storage), readStorage(flatRef.data._storage));
+});
+
+test("Native matmulBias matches a separate product plus bias", () => {
+    if (!native?.backendInfo) return;
+
+    const make = (values: number[]) => {
+        const storage = native.alloc(values.length);
+        native.copyFromHost(storage, Float32Array.from(values));
+        return storage;
+    };
+    const release = (...storages: object[]) => {
+        for (const storage of storages) native.release(storage as never);
+    };
+
+    const transposedA = make([1, 4, 2, 5, 3, 6]);
+    const b = make([7, 8, 9, 10, 11, 12]);
+    const bias = make([1, -2]);
+    const out = native.empty(4);
+    native.matmulBias(out, [2, 2], [2, 1], transposedA, [2, 3], [1, 2], b, [3, 2], [2, 1], bias, [2], [1]);
+    expectClose(native.copyToHost(out), [59, 62, 140, 152]);
+
+    // Neither matrix stride is 1, so this misses cuBLAS and adds bias after the stride kernel.
+    const paddedA = make([1, 0, 2, 0, 3, 0, 4]);
+    const paddedB = make([5, 0, 6, 0, 7, 0, 8]);
+    const paddedBias = make([1, 9, 2]);
+    const paddedOut = native.empty(4);
+    native.matmulBias(
+        paddedOut, [2, 2], [2, 1],
+        paddedA, [2, 2], [4, 2],
+        paddedB, [2, 2], [4, 2],
+        paddedBias, [2], [2],
+    );
+    expectClose(native.copyToHost(paddedOut), [20, 24, 44, 52]);
+
+    const emptyA = native.empty(0);
+    const emptyB = native.empty(0);
+    const emptyBias = make([4, 5, 6]);
+    const emptyOut = native.empty(6);
+    native.matmulBias(emptyOut, [2, 3], [3, 1], emptyA, [2, 0], [0, 1], emptyB, [0, 3], [3, 1], emptyBias, [3], [1]);
+    expectClose(native.copyToHost(emptyOut), [4, 5, 6, 4, 5, 6]);
+
+    release(transposedA, b, bias, out, paddedA, paddedB, paddedBias, paddedOut, emptyA, emptyB, emptyBias, emptyOut);
+
+    if (native.backendInfo().kind !== "cuda") return;
+
+    const value = 1 + 2 ** -12;
+    const compare = (m: number, k: number, n: number) => {
+        const a = native.alloc(m * k, value);
+        const weight = native.alloc(k * n, value);
+        const bias = native.alloc(n, 0.5);
+        const actual = native.empty(m * n);
+        const product = native.empty(m * n);
+        const reference = native.empty(m * n);
+        native.matmulBias(actual, [m, n], [n, 1], a, [m, k], [k, 1], weight, [k, n], [n, 1], bias, [n], [1]);
+        native.matmul(product, [m, n], [n, 1], a, [m, k], [k, 1], weight, [k, n], [n, 1]);
+        native.zipAdd(reference, [m, n], [n, 1], product, [m, n], [n, 1], bias, [n], [1]);
+        const got = native.copyToHost(actual);
+        const expected = native.copyToHost(reference);
+        expect(got.length).toEqual(expected.length);
+        for (let i = 0; i < expected.length; i++) {
+            const scale = Math.max(1, Math.abs(expected[i]!));
+            const err = Math.abs(got[i]! - expected[i]!);
+            expect(err).toBeLessThanOrEqual(1 + 1e-2 * scale);
+        }
+        // 1 + 2^-12 is not a TF32 number. Aligned shapes take the tensor-core
+        // epilogue and leave the exact FP32 sum. An odd N may stay on a fused
+        // FP32 epilogue when that is the fastest bias kernel.
+        if (m % 8 === 0 && n % 8 === 0 && k % 8 === 0) {
+            const fp32 = k * value * value + 0.5;
+            expect(Math.abs(got[0]! - fp32)).toBeGreaterThan(1e-3);
+        }
+        release(a, weight, bias, actual, product, reference);
+    };
+    compare(64, 768, 768);
+    compare(64, 768, 3072);
+    compare(8, 768, 50257);
+}, 30_000);
 
 test("Native CUDA operation chains synchronize at host reads", () => {
     if (!native) return;

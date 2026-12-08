@@ -2,7 +2,7 @@ import { randomFloat } from "./helperfunctions.js";
 import { Parameter } from "./module.js";
 import { Layer } from "./model.js";
 import { Tensor } from "./tensor.js";
-import { flashAttention, logsoftmax, maxpool2d, rope, rparam, dropout, timePrefix, writeTimeSlice } from "./tensor_functions.js";
+import { flashAttention, logsoftmax, maxpool2d, rope, rparam, dropout, timePrefix, writeTimeSlice, MatMulBias } from "./tensor_functions.js";
 import { Shape, TensorData, writeStorage } from "./tensor_data.js";
 
 export type WeightInit = (fanIn: number, shape: Shape) => Tensor;
@@ -144,7 +144,7 @@ export class Linear extends Layer {
         const shape = input.shape();
         const rows = input.size() / this.inSize;
         const flat = input.view(rows, this.inSize);
-        const out = flat.matmul(this.weights.value as Tensor).add(this.bias.value as Tensor);
+        const out = Tensor.apply(MatMulBias, flat, this.weights.value as Tensor, this.bias.value as Tensor);
         return out.view(...shape.slice(0, -1), this.outSize);
     }
 }

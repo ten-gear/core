@@ -151,6 +151,23 @@ export class CpuBackend implements DeviceBackend {
     matmul(out: BackendStorage, outShape: Shape, outStride: Stride,
         a: BackendStorage, aShape: Shape, aStride: Stride,
         b: BackendStorage, bShape: Shape, bStride: Stride): void {
+        this.multiply(out, outShape, outStride, a, aShape, aStride, b, bShape, bStride, null, 0);
+    }
+
+    matmulBias(out: BackendStorage, outShape: Shape, outStride: Stride,
+        a: BackendStorage, aShape: Shape, aStride: Stride,
+        b: BackendStorage, bShape: Shape, bStride: Stride,
+        bias: BackendStorage, biasShape: Shape, biasStride: Stride): void {
+        const n = bShape[bShape.length - 1]!;
+        if (biasShape.length !== 1 || biasShape[0] !== n)
+            throw new Error('matmul bias must be a vector of length N');
+        this.multiply(out, outShape, outStride, a, aShape, aStride, b, bShape, bStride, host(bias), biasStride[0] ?? 0);
+    }
+
+    private multiply(out: BackendStorage, outShape: Shape, outStride: Stride,
+        a: BackendStorage, aShape: Shape, aStride: Stride,
+        b: BackendStorage, bShape: Shape, bStride: Stride,
+        bias: Float32Array | null, biasStride: number): void {
         if (aShape.length !== bShape.length || aShape.length < 2)
             throw new Error('CPU matmul requires matching ranks of at least 2');
         const rank = aShape.length;
@@ -181,7 +198,7 @@ export class CpuBackend implements DeviceBackend {
                 outBase = leadingOffset(batchIndex, outStride, batchRank);
             }
 
-            let total = 0;
+            let total = bias === null ? 0 : bias[col * biasStride]!;
             let aPos = aBase + row * aStride[rank - 2]!;
             let bPos = bBase + col * bStride[rank - 1]!;
             for (let inner = 0; inner < k; inner++) {

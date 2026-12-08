@@ -5,7 +5,7 @@ import * as operators from "./operators.js";
 // swap out if wanted, tensor_ops has non-multithreaded, the fastTensor stuff is multithreaded
 //import { tensorMap, tensorZip, tensorReduce } from "./tensor_ops.js";
 //import {/*fastTensorMap as tensorMap, fastTensorZip as tensorZip, fastTensorReduce as tensorReduce, fastMatMul as matMul,*/ fastConv1d as tensorConv1d, fastConv2d as tensorConv2d} from "./fast_ops.js";
-import {tensorMap, tensorZip, tensorReduce, matMul, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward, tensorWriteTimeSlice } from "./native_ops.js"
+import {tensorMap, tensorZip, tensorReduce, matMul, matMulBias, tensorConv1d, tensorConv2d, tensorGather, tensorScatter, tensorEmbedding, tensorEmbeddingBackward, tensorLayerNorm, tensorLayerNormBackward, tensorSoftmax, tensorSoftmaxBackward, tensorLogSoftmax, tensorLogSoftmaxBackward, tensorRoPE, tensorRoPEBackward, tensorAttention, tensorAttentionBackward, tensorWriteTimeSlice } from "./native_ops.js"
 import { randomFloat } from "./helperfunctions.js";
 
 export function neg(a: TensorData): TensorData{
@@ -165,6 +165,26 @@ export function matmul(a: TensorData, b: TensorData): TensorData{
     outShape[outShape.length - 1] = b._shape[b._shape.length - 1]!;
     let out = TensorData.empty(outShape);
     matMul(out._storage, out._shape, out._stride, a._storage, a._shape, a._stride, b._storage, b._shape, b._stride);
+    return out;
+}
+
+export function matmulBias(a: TensorData, b: TensorData, bias: TensorData): TensorData{
+    if (!shapesCanBeMul(a._shape, b._shape))
+        throw "Incompatible shapes for matrix mul, a: " + a._shape + ", b: " + b._shape;
+
+    const n = b._shape[b._shape.length - 1]!;
+    if (bias._shape.length !== 1 || bias._shape[0] !== n)
+        throw "matmul bias must be a vector of length " + n;
+
+    const outShape = [...a._shape];
+    outShape[outShape.length - 1] = n;
+    const out = TensorData.empty(outShape);
+    matMulBias(
+        out._storage, out._shape, out._stride,
+        a._storage, a._shape, a._stride,
+        b._storage, b._shape, b._stride,
+        bias._storage, bias._shape, bias._stride,
+    );
     return out;
 }
 
@@ -830,6 +850,22 @@ export class MatMul extends TensorFunction{
     static backward(ctx: Context, gradOutput: Tensor): Tensor[]{
         let [a, b] = ctx.savedValues;
         return [gradOutput.matmul(transposeMatrixDims(b)), transposeMatrixDims(a).matmul(gradOutput)];
+    }
+}
+
+export class MatMulBias extends TensorFunction{
+    static forward(ctx: Context, a: Tensor, b: Tensor, bias: Tensor): Tensor{
+        ctx.saveForBackward(a, b, bias);
+        return new Tensor(matmulBias(a.data, b.data, bias.data));
+    }
+
+    static backward(ctx: Context, gradOutput: Tensor): Tensor[]{
+        let [a, b, bias] = ctx.savedValues;
+        return [
+            gradOutput.matmul(transposeMatrixDims(b)),
+            transposeMatrixDims(a).matmul(gradOutput),
+            unbroadcast(gradOutput, bias.shape()),
+        ];
     }
 }
 

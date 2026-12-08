@@ -78,6 +78,20 @@ export function matMul(
     getBackend().matmul(out, outShape, outStride, aStorage, aShape, aStride, bStorage, bShape, bStride);
 }
 
+export function matMulBias(
+    out: TensorBuffer, outShape: Shape, outStride: Stride,
+    aStorage: TensorBuffer, aShape: Shape, aStride: Stride,
+    bStorage: TensorBuffer, bShape: Shape, bStride: Stride,
+    biasStorage: TensorBuffer, biasShape: Shape, biasStride: Stride,
+): void {
+    getBackend().matmulBias(
+        out, outShape, outStride,
+        aStorage, aShape, aStride,
+        bStorage, bShape, bStride,
+        biasStorage, biasShape, biasStride,
+    );
+}
+
 export function tensorConv1d(
     out: TensorBuffer, outShape: Shape, outStride: Stride,
     input: TensorBuffer, inShape: Shape, inStride: Stride,

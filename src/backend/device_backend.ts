@@ -43,6 +43,12 @@ export interface DeviceBackend {
         a: BackendStorage, aShape: Shape, aStride: Stride,
         b: BackendStorage, bShape: Shape, bStride: Stride,
     ): void;
+    matmulBias(
+        out: BackendStorage, outShape: Shape, outStride: Stride,
+        a: BackendStorage, aShape: Shape, aStride: Stride,
+        b: BackendStorage, bShape: Shape, bStride: Stride,
+        bias: BackendStorage, biasShape: Shape, biasStride: Stride,
+    ): void;
     conv1d(
         out: BackendStorage, outShape: Shape, outStride: Stride,
         input: BackendStorage, inShape: Shape, inStride: Stride,

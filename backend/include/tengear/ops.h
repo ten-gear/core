@@ -63,6 +63,10 @@ void reduce_prod(const View& out, const View& in, int32_t dim);
 // Strides included.
 void matmul(const View& out, const View& a, const View& b);
 
+// out[..., M, N] = a[..., M, K] @ b[..., K, N] + bias[N].
+// bias is rank 1 and its length is N. The same vector is added to every row.
+void matmul_bias(const View& out, const View& a, const View& b, const View& bias);
+
 // conv1d: out [batch, outChannels, outWidth], input [batch, inChannels, width],
 // weight [outChannels, inChannels, kWidth].
 // conv2d: out [batch, outChannels, outHeight, outWidth],
@@ -136,6 +140,7 @@ public:
     static Context& get();
     void* getStream();
     void* getCublas();
+    void* getCublasLt();
     void synchronize();
     void checkLastError();
     int device() const;
@@ -149,6 +154,7 @@ private:
     int device_;
     void* stream_; // cudaStream_t, stored without including cuda_runtime.h here
     void* cublas_; // cublasHandle_t, stored without including cublas_v2.h here
+    void* cublaslt_; // cublasLtHandle_t, stored without including cublasLt.h here
 };
 
 void map_neg(const View& out, const View& in);
@@ -183,6 +189,11 @@ void reduce_prod(const View& out, const View& in, int32_t dim);
 // Leading dimensions are a batch. A uniform stride goes to cuBLAS.
 // The stride kernel covers every other layout.
 void matmul(const View& out, const View& a, const View& b);
+
+// Same product as matmul, plus a length-N bias on every row.
+// A packed bias and a row-major output are added in the GEMM epilogue.
+// Every other layout runs matmul and then an in-place add.
+void matmul_bias(const View& out, const View& a, const View& b, const View& bias);
 
 void conv1d(const View& out, const View& input, const View& weight, bool reverse);
 void conv2d(const View& out, const View& input, const View& weight, bool reverse);

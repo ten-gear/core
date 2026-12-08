@@ -62,6 +62,17 @@ export class NativeBackend implements DeviceBackend {
         b: BackendStorage, bShape: Shape, bStride: Stride): void {
         this.addon.matmul(nativeStorage(out), outShape, outStride, nativeStorage(a), aShape, aStride, nativeStorage(b), bShape, bStride);
     }
+    matmulBias(out: BackendStorage, outShape: Shape, outStride: Stride,
+        a: BackendStorage, aShape: Shape, aStride: Stride,
+        b: BackendStorage, bShape: Shape, bStride: Stride,
+        bias: BackendStorage, biasShape: Shape, biasStride: Stride): void {
+        this.addon.matmulBias(
+            nativeStorage(out), outShape, outStride,
+            nativeStorage(a), aShape, aStride,
+            nativeStorage(b), bShape, bStride,
+            nativeStorage(bias), biasShape, biasStride,
+        );
+    }
     conv1d(out: BackendStorage, outShape: Shape, outStride: Stride,
         input: BackendStorage, inShape: Shape, inStride: Stride,
         weight: BackendStorage, weightShape: Shape, weightStride: Stride, reverse: boolean): void {

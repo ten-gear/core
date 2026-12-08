@@ -601,6 +601,17 @@ export class WebGpuBackend implements DeviceBackend {
         }
     }
 
+    matmulBias(outStorage: BackendStorage, outShape: Shape, outStride: Stride,
+        aStorage: BackendStorage, aShape: Shape, aStride: Stride,
+        bStorage: BackendStorage, bShape: Shape, bStride: Stride,
+        biasStorage: BackendStorage, biasShape: Shape, biasStride: Stride): void {
+        const n = bShape[bShape.length - 1]!;
+        if (biasShape.length !== 1 || biasShape[0] !== n)
+            throw new Error('matmul bias must be a vector of length N');
+        this.matmul(outStorage, outShape, outStride, aStorage, aShape, aStride, bStorage, bShape, bStride);
+        this.zip('add', outStorage, outShape, outStride, outStorage, outShape, outStride, biasStorage, biasShape, biasStride);
+    }
+
     private matmulKernel(out: WebGPUStorage, a: WebGPUStorage, b: WebGPUStorage,
         m: number, n: number, k: number, count: number,
         outLayout: MatmulLayout, aLayout: MatmulLayout, bLayout: MatmulLayout): void {

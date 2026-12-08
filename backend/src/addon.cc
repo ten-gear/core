@@ -310,6 +310,7 @@ void check_rank(Napi::Env env, const std::vector<int32_t>& shape, const std::vec
 
 using MapFn = void (*)(const tengear::View&, const tengear::View&);
 using ZipFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&);
+using MatmulBiasFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, const tengear::View&);
 using ReduceFn = void (*)(const tengear::View&, const tengear::View&, int32_t);
 using ConvFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, bool);
 using SoftmaxBackwardFn = void (*)(const tengear::View&, const tengear::View&, const tengear::View&, int32_t);
@@ -398,6 +399,32 @@ void export_zip(Napi::Env env, Napi::Object& exports, const char* name, ZipFn fn
     exports.Set(name, Napi::Function::New(env, [fn](const Napi::CallbackInfo& info) {
         return bind_zip(info, fn);
     }));
+}
+
+Napi::Value bind_matmul_bias(const Napi::CallbackInfo& info, MatmulBiasFn fn) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 12) {
+        throw Napi::TypeError::New(env, "matmulBias expects (out, outShape, outStride, a, aShape, aStride, b, bShape, bStride, bias, biasShape, biasStride)");
+    }
+    std::vector<int32_t> out_shape = read_i32_array(env, info[1], "outShape");
+    std::vector<int32_t> out_stride = read_i32_array(env, info[2], "outStride");
+    std::vector<int32_t> a_shape = read_i32_array(env, info[4], "aShape");
+    std::vector<int32_t> a_stride = read_i32_array(env, info[5], "aStride");
+    std::vector<int32_t> b_shape = read_i32_array(env, info[7], "bShape");
+    std::vector<int32_t> b_stride = read_i32_array(env, info[8], "bStride");
+    std::vector<int32_t> bias_shape = read_i32_array(env, info[10], "biasShape");
+    std::vector<int32_t> bias_stride = read_i32_array(env, info[11], "biasStride");
+    check_rank(env, out_shape, out_stride, "out");
+    check_rank(env, a_shape, a_stride, "a");
+    check_rank(env, b_shape, b_stride, "b");
+    check_rank(env, bias_shape, bias_stride, "bias");
+
+    tengear::View out = make_view(env, info[0], out_shape, out_stride, "out");
+    tengear::View a = make_view(env, info[3], a_shape, a_stride, "a");
+    tengear::View b = make_view(env, info[6], b_shape, b_stride, "b");
+    tengear::View bias = make_view(env, info[9], bias_shape, bias_stride, "bias");
+    call_native(env, [&](){ fn(out, a, b, bias); });
+    return env.Undefined();
 }
 
 void export_reduce(Napi::Env env, Napi::Object& exports, const char* name, ReduceFn fn) {
@@ -938,6 +965,9 @@ Napi::Object init(Napi::Env env, Napi::Object exports) {
     exports.Set("writeTimeSlice", Napi::Function::New(env, bind_write_time_slice));
 
     export_zip(env, exports, "matmul", tengear::matmul);
+    exports.Set("matmulBias", Napi::Function::New(env, [](const Napi::CallbackInfo& info) {
+        return bind_matmul_bias(info, tengear::matmul_bias);
+    }));
     export_conv(env, exports, "conv1d", tengear::conv1d);
     export_conv(env, exports, "conv2d", tengear::conv2d);
     exports.Set("gather", Napi::Function::New(env, bind_gather));

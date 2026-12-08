@@ -9,7 +9,10 @@
 // Leading dimensions are a batch and must match. Both inputs have the same rank, at least 2.
 // Strides are not necessarily contiguous, because permute shares storage.
 //
-// CUDA handoff: tengear::cuda::matmul(out, a, b), defined in src/cuda/matmul.cu.
+// CUDA handoff: tengear::cuda::matmul(out, a, b) and tengear::cuda::matmul_bias,
+// defined in src/cuda/matmul.cu.
+//
+// matmul_bias adds bias[N] to every row. The CPU loop adds it before the store.
 
 namespace tengear {
 
@@ -21,13 +24,13 @@ bool shapes_can_be_mul(const int32_t* a_shape, const int32_t* b_shape, int32_t a
     return a_shape[a_rank - 1] == b_shape[b_rank - 2];
 }
 
-void matmul(const View& out, const View& a, const View& b) {
-    if constexpr (TENGEAR_HAS_CUDA){
-        tengear::cuda::matmul(out, a, b);
-        return;
-    }
-    else{
-        if (!shapes_can_be_mul(a.shape, b.shape, a.rank, b.rank)){
+float bias_at(const View* bias, int32_t column) {
+    if (bias == nullptr) return 0.0f;
+    return bias->data[static_cast<long long>(column) * bias->stride[0]];
+}
+
+void matmul_cpu(const View& out, const View& a, const View& b, const View* bias) {
+    if (!shapes_can_be_mul(a.shape, b.shape, a.rank, b.rank)){
             std::span<const int32_t> aview{a.shape, static_cast<size_t>(a.rank)};
             std::span<const int32_t> bview{b.shape, static_cast<size_t>(b.rank)};
 
@@ -38,6 +41,8 @@ void matmul(const View& out, const View& a, const View& b) {
         const int32_t m = a.shape[rank - 2];
         const int32_t k = a.shape[rank - 1];
         const int32_t n = b.shape[rank - 1];
+        if (bias != nullptr && (bias->rank != 1 || bias->shape[0] != n))
+            throw std::runtime_error("matmul bias must be a vector of length N");
 
         if (rank == 2){
             const long long size = static_cast<long long>(m) * static_cast<long long>(n) * static_cast<long long>(k);
@@ -58,6 +63,7 @@ void matmul(const View& out, const View& a, const View& b) {
                     a_pos += a.stride[1];
                     b_pos += b.stride[0];
                 }
+                cur += bias_at(bias, column);
 
                 out.data[row * out.stride[0] + column * out.stride[1]] = cur;
             }
@@ -101,11 +107,27 @@ void matmul(const View& out, const View& a, const View& b) {
                     a_pos += a.stride[rank - 1];
                     b_pos += b.stride[rank - 2];
                 }
+                cur += bias_at(bias, column);
 
                 out.data[out_base + static_cast<long long>(row) * out.stride[rank - 2] + static_cast<long long>(column) * out.stride[rank - 1]] = cur;
             }
         }
+}
+
+void matmul(const View& out, const View& a, const View& b) {
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::matmul(out, a, b);
+        return;
     }
+    matmul_cpu(out, a, b, nullptr);
+}
+
+void matmul_bias(const View& out, const View& a, const View& b, const View& bias) {
+    if constexpr (TENGEAR_HAS_CUDA){
+        tengear::cuda::matmul_bias(out, a, b, bias);
+        return;
+    }
+    matmul_cpu(out, a, b, &bias);
 }
 
 } // namespace tengear

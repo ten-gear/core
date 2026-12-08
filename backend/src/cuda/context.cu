@@ -1,13 +1,14 @@
 #include "tengear/ops.h"
 #include <cublas_v2.h>
+#include <cublasLt.h>
 #include <cuda_runtime.h>
 #include <stdexcept>
 #include <string>
 
-// One process-wide device, stream, and cublas handle. Launches queue on the
-// stream and return. copyToHost and synchronize wait, because that is when a
-// host read or an explicit flush must see finished work. The cublas handle is
-// bound to that stream.
+// One process-wide device, stream, cublas handle, and cublasLt handle.
+// Launches queue on the stream and return. copyToHost and synchronize wait,
+// because that is when a host read or an explicit flush must see finished work.
+// The cublas handle is bound to that stream. cublasLt takes the stream per call.
 
 namespace tengear::cuda {
 namespace {
@@ -26,7 +27,7 @@ void check_cublas(cublasStatus_t err, const char* what) {
 
 }
 
-Context::Context() : device_(0), stream_(nullptr), cublas_(nullptr) {
+Context::Context() : device_(0), stream_(nullptr), cublas_(nullptr), cublaslt_(nullptr) {
     check_cuda(cudaGetDevice(&device_), "cudaGetDevice");
     cudaStream_t stream = nullptr;
     check_cuda(cudaStreamCreate(&stream), "cudaStreamCreate");
@@ -40,12 +41,25 @@ Context::Context() : device_(0), stream_(nullptr), cublas_(nullptr) {
         check_cublas(created, "cublasCreate");
     }
     cublas_ = handle;
-    try {
-        check_cublas(cublasSetStream(handle, stream), "cublasSetStream");
-        check_cublas(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH), "cublasSetMathMode");
-    } catch (...) {
+
+    cublasLtHandle_t light = nullptr;
+    const cublasStatus_t light_created = cublasLtCreate(&light);
+    if (light_created != CUBLAS_STATUS_SUCCESS) {
         cublasDestroy(handle);
         cudaStreamDestroy(stream);
+        cublas_ = nullptr;
+        stream_ = nullptr;
+        check_cublas(light_created, "cublasLtCreate");
+    }
+    cublaslt_ = light;
+    try {
+        check_cublas(cublasSetStream(handle, stream), "cublasSetStream");
+        check_cublas(cublasSetMathMode(handle, CUBLAS_TF32_TENSOR_OP_MATH), "cublasSetMathMode");
+    } catch (...) {
+        cublasLtDestroy(light);
+        cublasDestroy(handle);
+        cudaStreamDestroy(stream);
+        cublaslt_ = nullptr;
         cublas_ = nullptr;
         stream_ = nullptr;
         throw;
@@ -53,6 +67,9 @@ Context::Context() : device_(0), stream_(nullptr), cublas_(nullptr) {
 }
 
 Context::~Context() {
+    if (cublaslt_ != nullptr) {
+        cublasLtDestroy(static_cast<cublasLtHandle_t>(cublaslt_));
+    }
     if (cublas_ != nullptr) {
         cublasDestroy(static_cast<cublasHandle_t>(cublas_));
     }
@@ -72,6 +89,10 @@ void* Context::getStream(){
 
 void* Context::getCublas(){
     return cublas_;
+}
+
+void* Context::getCublasLt(){
+    return cublaslt_;
 }
 
 void Context::synchronize() {

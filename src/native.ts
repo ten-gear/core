@@ -15,6 +15,13 @@ export type ZipNative = (
     b: NativeStorage, bShape: Shape, bStride: Stride,
 ) => void;
 
+export type MatmulBiasNative = (
+    out: NativeStorage, outShape: Shape, outStride: Stride,
+    a: NativeStorage, aShape: Shape, aStride: Stride,
+    b: NativeStorage, bShape: Shape, bStride: Stride,
+    bias: NativeStorage, biasShape: Shape, biasStride: Stride,
+) => void;
+
 export type ReduceNative = (
     out: NativeStorage, outShape: Shape, outStride: Stride,
     input: NativeStorage, inShape: Shape, inStride: Stride,
@@ -117,6 +124,7 @@ export type NativeAddon = {
     reduceSum: ReduceNative;
     reduceProd: ReduceNative;
     matmul: ZipNative;
+    matmulBias: MatmulBiasNative;
     conv1d: ConvNative;
     conv2d: ConvNative;
     alloc: (numel: number, fill?: number) => NativeStorage;
