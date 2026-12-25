@@ -267,10 +267,8 @@ jobs:
             linux-arm64-gnu
             linux-x64-gnu
             linux-x64-gnu-cuda12
-            # Windows packages are still built and tested above, but npm spam
-            # detection is blocking their publish. Leave them out of the registry.
-            # win32-x64
-            # win32-x64-cuda12
+            win32-x64
+            win32-x64-cuda12
           )
           for suffix in "${suffixes[@]}"; do
             pkg="npm/$suffix"
@@ -291,14 +289,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          for suffix in darwin-arm64 darwin-x64 linux-arm64-gnu linux-x64-gnu linux-x64-gnu-cuda12; do
+          for suffix in darwin-arm64 darwin-x64 linux-arm64-gnu linux-x64-gnu linux-x64-gnu-cuda12 win32-x64 win32-x64-cuda12; do
             node scripts/publish-package.mjs "npm/$suffix"
           done
-          # Windows packages are still built and tested above, but npm spam
-          # detection is blocking their publish. Leave them out of the registry.
-          # for suffix in win32-x64 win32-x64-cuda12; do
-          #   node scripts/publish-package.mjs "npm/$suffix"
-          # done
 
       - name: Build and publish main package
         env:
