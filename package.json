@@ -1,6 +1,6 @@
 {
   "name": "tengear",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "TypeScript tensor library with a native CPU addon, optional CUDA, and WebGPU.",
   "type": "module",
   "main": "./dist/index.js",
@@ -54,13 +54,13 @@
     "vitest": "^4.1.11"
   },
   "optionalDependencies": {
-    "tengear-darwin-arm64": "0.4.0",
-    "tengear-darwin-x64": "0.4.0",
-    "tengear-linux-arm64-gnu": "0.4.0",
-    "tengear-linux-x64-gnu": "0.4.0",
-    "tengear-linux-x64-gnu-cuda12": "0.4.0",
-    "tengear-win32-x64": "0.4.0",
-    "tengear-win32-x64-cuda12": "0.4.0",
+    "tengear-darwin-arm64": "0.4.1",
+    "tengear-darwin-x64": "0.4.1",
+    "tengear-linux-arm64-gnu": "0.4.1",
+    "tengear-linux-x64-gnu": "0.4.1",
+    "tengear-linux-x64-gnu-cuda12": "0.4.1",
+    "tengear-win32-x64": "0.4.1",
+    "tengear-win32-x64-cuda12": "0.4.1",
     "webgpu": "^0.6.2"
   }
 }
