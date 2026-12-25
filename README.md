@@ -6,9 +6,22 @@
   <a href="https://www.npmjs.com/package/tengear"><img src="https://img.shields.io/npm/v/tengear" alt="npm version"></a>
 </p>
 
-TenGear is a PyTorch-like machine learning framework for TypeScript.
+TenGear is a small from-scratch machine learning framework for TypeScript.
 
-Tensors, autograd, layers, and optimizers are implemented in this repository.
+It includes tensors, autograd, backpropagation, layers, optimizers, custom CUDA Kernels, and custom WebGPU Shaders.
+
+## Contents
+
+- [Quick start](#quick-start)
+  - [Backend](#backend)
+  - [Tensors](#tensors)
+  - [Models](#models)
+  - [Optimizers](#optimizers)
+  - [tensorScope](#tensorscope)
+- [Features](#features)
+- [Examples](#examples)
+  - [Building from Repo](#building-from-repo)
+- [License](#license)
 
 ## Quick start
 
@@ -16,59 +29,136 @@ Tensors, autograd, layers, and optimizers are implemented in this repository.
 npm install tengear
 ```
 
+CUDA users will need a driver, and CUDA 12 libraries or greater.
+
+### Backend
+
+Declare which backend you need at the top of your script.
+
 ```typescript
-import { initBackend, Linear, ReLU, Sequential, SGD, Tensor, tensorScope } from "tengear";
+import { initBackend } from "tengear";
 
-await initBackend({ backend: "auto" });
-const net = new Sequential(new Linear(2, 4), new ReLU(), new Linear(4, 1));
-const optim = new SGD(net.parameters(), 0.1);
-const x = new Tensor([[0, 0], [0, 1], [1, 0], [1, 1]]);
-const y = new Tensor([[0], [1], [1], [0]]);
-
-const loss = await tensorScope(() => {
-    optim.zeroGrad();
-    const err = net.forward(x).sub(y);
-    const loss = err.mul(err).sum(0);
-    loss.backward();
-    optim.step();
-    return loss.itemAsync();
-});
+// You can only declare one, but to show which ones you can choose:
+await initBackend({ backend: "auto" });   // Tries CUDA -> WebGPU -> Multithreaded C++ -> Typescript C++
+await initBackend({ backend: "cuda" });   // CUDA
+await initBackend({ backend: "webgpu" }); // WebGPU
+await initBackend({ backend: "native" }); // Tries CUDA -> Multithreaded C++
 ```
 
-Create parameters and inputs before `tensorScope`. The scope frees every tensor allocated inside the callback once the returned promise settles, so intermediate activations do not wait on JavaScript garbage collection. `itemAsync()` runs before that release. Full training loops are in [`project/`](project/).
+### Tensors
+
+```typescript
+import { Tensor } from "tengear";
+
+const n = new Tensor(5);
+const a = new Tensor([1, 2, 3]);
+const b = new Tensor([4, 5, 6]);
+const x = new Tensor([[5, 10], [15, 20]]);
+const y = new Tensor([[10, 15], [20, 25]]);
+
+// Shape
+n.shape(); // [1]
+a.shape(); // [3]
+x.shape(); // [2, 2]
+
+// Operations
+a.neg();  // [-1, -2, -3]
+a.add(b); // [5, 7, 9]
+a.mul(b); // [4, 10, 18]
+a.sub(b); // [-3, -3, -3];
+x.matmul(y); // [[250, 325], [550, 725]]
+```
+
+### Models
+
+```typescript
+import { Linear, ReLU, Sequential, Tensor } from "tengear";
+
+const model = new Sequential(
+    new Linear(2, 4),
+    new ReLU(),
+    new Linear(4, 1),
+);
+
+const x = new Tensor([[1, 2], [3, 4], [5, 6], [7, 8]]); // Shape of [4, 2]
+const pred = model.forward(x);
+pred.shape();  // [4, 1]
+```
+
+### Optimizers
+
+```typescript
+import { Linear, ReLU, Sequential, AdamW, Tensor } from "tengear";
+
+const model = new Sequential(
+  new Linear(2, 4), 
+  new ReLU(), 
+  new Linear(4, 1)
+);
+
+// There's also SGD, and SGDMomentum
+const optim = new AdamW(model.parameters(), 0.1);
+
+const x = new Tensor([[1, 2], [3, 4], [5, 6], [7, 8]]);
+const y = new Tensor([[1], [2], [3], [4]]);
+
+// Reset gradients to 0
+optim.zeroGrad();
+
+// Calculate loss from model prediction
+const err = model.forward(x).sub(y);
+const loss = err.mul(err).sum(0);
+
+// Backpropagate loss through model
+loss.backward();
+
+// Increment the optimizer (update weights)
+optim.step();
+
+console.log(await loss.itemAsync()); // Prints the loss
+```
+
+### tensorScope
+
+JavaScripts garbage-collector is not consistent enough to rely on, to clean up Tensors. So wrap code around tensorScopes to automatically release Tensors and intermediate Tensors when the code goes out of scope.
+
+```typescript
+import { Tensor, tensorScope } from "tengear";
+
+const a = new Tensor([1, 2, 3]);
+const b = new Tensor([4, 5, 6]);
+let c, d;
+
+await tensorScope(() => {
+    c = a.add(b);
+    d = c.mul(c);
+}); 
+
+// The memory of c and d are released after d = c.mul(c); runs and the scope runs out
+// a and b remain since they were declared out of the tensorScope.
+
+a.add(b); // [5, 7, 9]
+b.sub(a); // [3, 3, 3]
+
+// Do not do this!
+c.add(d); // Undefined behaviour
+d.mul(a); // Undefined behaviour
+```
+
+tensorScope is especially important during training loops, since if it's not used all intermediate tensors during a forward/backward will just continue to pile up.
 
 ## Features
 
-- Tensors and reverse-mode autograd
+- Tensors from numbers, lists, and nested lists, with broadcasting, reductions, `matmul`, `conv1d`, and `conv2d`
+- Reverse-mode autograd through `backward()`
 - `Module` and `Sequential` for trainable models
-- Layers: `Linear`, `Conv2d`, `MaxPool2d`, `Embedding`, `LayerNorm`, `ReLU`, `LogSoftmax`, flash attention, and RoPE
+- Layers: `Linear`, `MLP`, `Conv2d`, `MaxPool2d`, `Flatten`, `Embedding`, `LayerNorm`, `ReLU`, `LogSoftmax`, `FlashAttention`, `MHAFlashAttention`, and `RoPE`
 - Optimizers: `SGD`, `SGDMomentum`, and `AdamW`
-- Backends: TypeScript CPU, a native CPU addon, CUDA 12, and WebGPU
-
-## Backends
-
-Call `initBackend` before creating tensors. `auto` uses a locally built `backend/build/Release/tengear_native.node` when that file exists, then the installed CUDA addon when a GPU is present, then the installed CPU addon, then WebGPU, then the TypeScript CPU backend.
-
-`"cuda"`, `"native"`, `"webgpu"`, and `"cpu"` select one backend. An unavailable explicit choice throws.
-
-WebGPU enqueues work and reads it back asynchronously, in the browser through `navigator.gpu` and in Node through the optional `webgpu` package:
-
-```typescript
-const values = await tensor.toFloat32();
-const scalar = await tensor.itemAsync();
-```
-
-Set `TENGEAR_BACKEND` to a backend name to override `auto` in Node.
-
-## Native addon and CUDA
-
-TenGear requires Node 20. The published package includes the compiled library, TypeScript declarations, the TypeScript CPU backend, and the WebGPU backend. npm also installs the optional native addon for the current `os` and `cpu`. Windows x64 and Linux x64 install both the CPU addon and the CUDA 12 addon, because both declare the same platform. The loader uses the CUDA addon when `cudaGetDeviceCount` reports a device, and otherwise uses the CPU addon.
-
-The CUDA package bundles the CUDA runtime and leaves cuBLAS to the machine. A CUDA user needs an NVIDIA driver and CUDA 12 libraries on the loader path: `libcublas.so.12` and `libcublasLt.so.12` on Linux, `cublas64_12.dll` and `cublasLt64_12.dll` on Windows. The toolkit or the cuBLAS redistributable provides them. Without those libraries the CUDA addon fails to load and the CPU addon is used.
-
-Platforms without a published addon still install. `auto` continues to WebGPU, then the TypeScript CPU backend.
+- `tensorScope` for releasing intermediate tensors
+- Backends: TypeScript CPU, native CPU, CUDA 12, and WebGPU
 
 ## Examples
+See the gpt2_train.ts file in https://github.com/ten-gear/llmtraining for a big example, but you can run smaller examples like training on the MNIST dataset from cloning then building the repo.
 
 - [`project/run_scalar.ts`](project/run_scalar.ts) trains small networks on scalar autograd
 - [`project/run_tensor.ts`](project/run_tensor.ts) trains the same kind of model on tensors
@@ -85,16 +175,11 @@ curl -L https://ossci-datasets.s3.amazonaws.com/mnist/t10k-images-idx3-ubyte.gz 
 curl -L https://ossci-datasets.s3.amazonaws.com/mnist/t10k-labels-idx1-ubyte.gz -o project/data/mnist/t10k-labels-idx1-ubyte.gz
 ```
 
-## Development
-
+### Building from Repo
 ```bash
-npm test
-npm run build
 cmake -S backend -B backend/build
 cmake --build backend/build --config Release
 ```
-
-Reconfigure `backend/build` after pulling. CMake caches the addon target name, and a cache from before the current name still builds the old addon.
 
 ## License
 
