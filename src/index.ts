@@ -9,6 +9,7 @@ export type { BackendInitOptions, BackendKind, BackendPreference, DeviceBackend 
 export { Parameter, Module } from './module.js';
 export { Layer, Model, Sequential } from './model.js';
 export { Tensor, tensorScope } from './tensor.js';
+export type { TensorValues } from './tensor.js';
 export { TensorData, readStorage, readStorageAsync, writeStorage } from './tensor_data.js';
 export type { Shape, Stride, TensorBuffer, UserShape } from './tensor_data.js';
 export { logsoftmax } from './tensor_functions.js';

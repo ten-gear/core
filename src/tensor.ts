@@ -56,6 +56,50 @@ export function tensorScope<T>(callback: () => T): T {
     }
 }
 
+export type TensorValues = number | TensorValues[];
+
+function tensorDataFromValues(values: TensorValues): TensorData {
+    if (typeof values === "number")
+        return new TensorData(new Float32Array([values]), [1]);
+
+    if (!Array.isArray(values))
+        throw new Error("Tensor constructor expects a number, a list of numbers, or nested lists of numbers");
+
+    const shape: number[] = [];
+    const flat: number[] = [];
+    let leafDepth: number | undefined;
+
+    const walk = (node: unknown, depth: number): void => {
+        if (typeof node === "number") {
+            if (leafDepth === undefined)
+                leafDepth = depth;
+            else if (depth !== leafDepth)
+                throw new Error("nested tensor values must have uniform depth");
+            if (shape.length > depth)
+                throw new Error("nested tensor values must have uniform depth");
+            flat.push(node);
+            return;
+        }
+
+        if (!Array.isArray(node))
+            throw new Error("nested tensor values must have uniform depth");
+
+        if (leafDepth !== undefined && depth >= leafDepth)
+            throw new Error("nested tensor values must have uniform depth");
+
+        if (depth === shape.length)
+            shape.push(node.length);
+        else if (shape[depth] !== node.length)
+            throw new Error("nested tensor values must be rectangular");
+
+        for (const child of node)
+            walk(child, depth + 1);
+    };
+
+    walk(values, 0);
+    return new TensorData(Float32Array.from(flat), shape);
+}
+
 var _tensorCount = 0;
 export class Tensor implements Variable{
     // Tensor is a generalization of Scalar in that it is a Variable that
@@ -67,15 +111,21 @@ export class Tensor implements Variable{
     uniqueId: number;
     name: string;
 
-    constructor(tensor: TensorData, history: History | undefined = undefined, name: string | undefined = undefined){
+    constructor(tensor: TensorData, history?: History, name?: string);
+    constructor(values: TensorValues);
+    constructor(tensorOrValues: TensorData | TensorValues, history: History | undefined = undefined, name: string | undefined = undefined){
         _tensorCount++;
         this.uniqueId = _tensorCount;
 
+        const tensor = tensorOrValues instanceof TensorData
+            ? tensorOrValues
+            : tensorDataFromValues(tensorOrValues);
+
         this.data = tensor;
         registerTensorData(tensor);
-        this.history = history;
+        this.history = tensorOrValues instanceof TensorData ? history : undefined;
         this.grad = undefined;
-        if (name !== undefined)
+        if (tensorOrValues instanceof TensorData && name !== undefined)
             this.name = name;
         else
             this.name = this.uniqueId.toString();
@@ -127,7 +177,7 @@ export class Tensor implements Variable{
         if (x instanceof Tensor)
             return x;
         else
-            return new Tensor(new TensorData(new Float32Array([x]), [1], [1]));
+            return new Tensor(x);
     }
 
     //functions

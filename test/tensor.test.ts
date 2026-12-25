@@ -11,6 +11,34 @@ import { getBackend, initBackend, setBackendForTesting } from "../src/backend/in
 const nativeAddon = await loadNativeAddon();
 await initBackend({ backend: nativeAddon ? "native" : "cpu" });
 
+test("Tensor constructor infers shape from a number, a list, or nested lists", () => {
+    const scalar = new Tensor(3);
+    expect(scalar.shape()).toEqual([1]);
+    expect(Array.from(readStorage(scalar.data._storage))).toEqual([3]);
+
+    const vector = new Tensor([1, 2, 3]);
+    expect(vector.shape()).toEqual([3]);
+    expect(Array.from(readStorage(vector.data._storage))).toEqual([1, 2, 3]);
+
+    const matrix = new Tensor([[1, 2], [3, 4]]);
+    expect(matrix.shape()).toEqual([2, 2]);
+    expect(Array.from(readStorage(matrix.data._storage))).toEqual([1, 2, 3, 4]);
+
+    const column = new Tensor([[0], [1], [1], [0]]);
+    expect(column.shape()).toEqual([4, 1]);
+    expect(Array.from(readStorage(column.data._storage))).toEqual([0, 1, 1, 0]);
+
+    const cube = new Tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]]);
+    expect(cube.shape()).toEqual([2, 2, 2]);
+    expect(Array.from(readStorage(cube.data._storage))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test("Tensor constructor rejects jagged input and mixed nesting", () => {
+    expect(() => new Tensor([[1, 2], [3]] as unknown as number[][])).toThrow("nested tensor values must be rectangular");
+    expect(() => new Tensor([[1, 2], 3] as unknown as number[])).toThrow("nested tensor values must have uniform depth");
+    expect(() => new Tensor([1, [2, 3]] as unknown as number[])).toThrow("nested tensor values must have uniform depth");
+});
+
 test("tensorScope releases chained and returned tensors but not existing inputs", () => {
     const input = new Tensor(new TensorData(new Float32Array([-1, 2]), [2]));
     const inputStorage = input.data._storage;

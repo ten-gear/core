@@ -17,13 +17,13 @@ npm install tengear
 ```
 
 ```typescript
-import { initBackend, Linear, ReLU, Sequential, SGD, Tensor, TensorData, tensorScope } from "tengear";
+import { initBackend, Linear, ReLU, Sequential, SGD, Tensor, tensorScope } from "tengear";
 
 await initBackend({ backend: "auto" });
 const net = new Sequential(new Linear(2, 4), new ReLU(), new Linear(4, 1));
 const optim = new SGD(net.parameters(), 0.1);
-const x = new Tensor(new TensorData(new Float32Array([0, 0, 0, 1, 1, 0, 1, 1]), [4, 2]));
-const y = new Tensor(new TensorData(new Float32Array([0, 1, 1, 0]), [4, 1]));
+const x = new Tensor([[0, 0], [0, 1], [1, 0], [1, 1]]);
+const y = new Tensor([[0], [1], [1], [0]]);
 
 const loss = await tensorScope(() => {
     optim.zeroGrad();
