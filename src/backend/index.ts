@@ -53,8 +53,9 @@ export async function initBackend(options: BackendInitOptions = {}): Promise<Dev
     else if (preference === 'cuda') activeBackend = await createNative('cuda');
     else if (preference === 'webgpu') activeBackend = await createWebGpu();
     else {
-        activeBackend = await createNative();
+        activeBackend = await createNative('cuda');
         activeBackend ??= await createWebGpu();
+        activeBackend ??= await createNative();
         activeBackend ??= new CpuBackend();
     }
 
