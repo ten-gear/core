@@ -135,7 +135,7 @@ await tensorScope(() => {
 }); 
 
 // The memory of c and d are released after d = c.mul(c); runs and the scope runs out
-// a and b remain since they were declared out of the tensorScope.
+// a and b remain since they were initialized out of the tensorScope.
 
 a.add(b); // [5, 7, 9]
 b.sub(a); // [3, 3, 3]
