@@ -18,6 +18,7 @@ export {
     Embedding,
     FlashAttention,
     Flatten,
+    GELU,
     LayerNorm,
     Linear,
     LogSoftmax,

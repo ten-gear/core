@@ -120,7 +120,7 @@ console.log(await loss.itemAsync()); // Prints the loss
 
 ### tensorScope
 
-JavaScripts garbage-collector is not consistent enough to rely on, to clean up Tensors. So wrap code around tensorScopes to automatically release Tensors and intermediate Tensors when the code goes out of scope.
+JavaScripts garbage-collector is not consistent enough to rely on to clean up Tensors. So wrap code around tensorScopes to automatically release Tensors and intermediate Tensors when the code goes out of scope.
 
 ```typescript
 import { Tensor, tensorScope } from "tengear";
@@ -140,7 +140,7 @@ await tensorScope(() => {
 a.add(b); // [5, 7, 9]
 b.sub(a); // [3, 3, 3]
 
-// Do not do this!
+// We are now outside the scope and can no longer access c or d
 c.add(d); // Undefined behaviour
 d.mul(a); // Undefined behaviour
 ```
@@ -152,7 +152,7 @@ tensorScope is especially important during training loops, since if it's not use
 - Tensors from numbers, lists, and nested lists, with broadcasting, reductions, `matmul`, `conv1d`, and `conv2d`
 - Reverse-mode autograd through `backward()`
 - `Module` and `Sequential` for trainable models
-- Layers: `Linear`, `MLP`, `Conv2d`, `MaxPool2d`, `Flatten`, `Embedding`, `LayerNorm`, `ReLU`, `LogSoftmax`, `FlashAttention`, `MHAFlashAttention`, and `RoPE`
+- Layers: `Linear`, `MLP`, `Conv2d`, `MaxPool2d`, `Flatten`, `Embedding`, `LayerNorm`, `ReLU`, `GELU`, `LogSoftmax`, `FlashAttention`, `MHAFlashAttention`, and `RoPE`
 - Optimizers: `SGD`, `SGDMomentum`, and `AdamW`
 - `tensorScope` for releasing intermediate tensors
 - Backends: TypeScript CPU, native CPU, CUDA 12, and WebGPU

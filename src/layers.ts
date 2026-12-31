@@ -186,6 +186,12 @@ export class ReLU extends Layer {
     }
 }
 
+export class GELU extends Layer {
+    forward(input: Tensor): Tensor {
+        return input.gelu();
+    }
+}
+
 export class MaxPool2d extends Layer {
     readonly kernel: [number, number];
 
@@ -267,6 +273,7 @@ export class MHAFlashAttention extends Layer {
     readonly out: Linear;
     readonly rope: RoPE;
     readonly dropoutRate: number;
+    readonly causal: boolean;
     constructor(
         nEmbd: number,
         nHead: number,
@@ -274,12 +281,14 @@ export class MHAFlashAttention extends Layer {
         dropout = 0,
         init: WeightInit = heParameter,
         outInit: WeightInit = init,
+        causal: boolean = true,
     ) {
         super();
         if (nEmbd % nHead !== 0) throw new Error("nEmbd must divide by nHead");
         this.nHead = nHead;
         this.headDim = nEmbd / nHead;
         this.dropoutRate = dropout;
+        this.causal = causal;
         this.q = new Linear(nEmbd, nEmbd, init);
         this.k = new Linear(nEmbd, nEmbd, init);
         this.v = new Linear(nEmbd, nEmbd, init);
@@ -303,7 +312,7 @@ export class MHAFlashAttention extends Layer {
             value = new Tensor(timePrefix(cache.value, origin + time));
             attentionOffset = origin;
         }
-        const context = flashAttention(q, key, value, true, undefined, attentionOffset);
+        const context = flashAttention(q, key, value, this.causal, undefined, attentionOffset);
         const mixed = context.permute(0, 2, 1, 3).tocontiguous().view(batch, time, nEmbd);
         return dropout(this.out.forward(mixed), this.dropoutRate, !this.training);
     }
@@ -311,13 +320,15 @@ export class MHAFlashAttention extends Layer {
 
 export class MLP extends Layer {
     readonly fc: Linear;
+    readonly act: GELU;
     readonly proj: Linear;
     constructor(nEmbd: number, factor = 4, init: WeightInit = heParameter, projInit: WeightInit = init) {
         super();
         this.fc = new Linear(nEmbd, factor * nEmbd, init);
+        this.act = new GELU();
         this.proj = new Linear(factor * nEmbd, nEmbd, projInit);
     }
     forward(input: Tensor): Tensor {
-        return this.proj.forward(this.fc.forward(input).gelu());
+        return this.proj.forward(this.act.forward(this.fc.forward(input)));
     }
 }

@@ -1,10 +1,10 @@
 import { expect, test } from "vitest";
 import { initBackend } from "../src/backend/index.js";
-import { Conv2d, Flatten, Linear, LogSoftmax, MaxPool2d, ReLU } from "../src/layers.js";
+import { Conv2d, Flatten, GELU, Linear, LogSoftmax, MaxPool2d, ReLU } from "../src/layers.js";
 import { Layer, Sequential } from "../src/model.js";
 import { loadNativeAddon } from "../src/native.js";
 import { Tensor } from "../src/tensor.js";
-import { TensorData } from "../src/tensor_data.js";
+import { readStorage, TensorData } from "../src/tensor_data.js";
 
 const nativeAddon = await loadNativeAddon();
 await initBackend({ backend: nativeAddon ? "native" : "cpu" });
@@ -73,4 +73,23 @@ test("concrete layers compose into a batch-first image model", async () => {
 test("Flatten preserves the leading batch dimension", () => {
     const input = new Tensor(TensorData.fill([2, 3, 4], 1));
     expect(new Flatten().forward(input).shape()).toEqual([2, 12]);
+});
+
+test("GELU layer matches tensor.gelu and composes in Sequential", async () => {
+    const input = new Tensor(new TensorData(new Float32Array([-1, 0, 1, 4]), [1, 4]));
+    const layerOutput = new GELU().forward(input);
+    const tensorOutput = input.gelu();
+    expect(Array.from(readStorage(layerOutput.data._storage))).toEqual(
+        Array.from(readStorage(tensorOutput.data._storage)),
+    );
+
+    const model = new Sequential(
+        new Linear(4, 3),
+        new GELU(),
+        new Linear(3, 2),
+    );
+    const output = model.forward(input);
+    expect(output.shape()).toEqual([1, 2]);
+    const values = await output.toFloat32();
+    expect(values.every(Number.isFinite)).toBe(true);
 });
